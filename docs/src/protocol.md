@@ -1627,7 +1627,7 @@ to these bytes and decode them back to the expected values.
   every string limit.
 
 The implementation maps directly to this chapter: framing is in
-`crates/protocol/src/frame/mod.rs`, command messages are in `command/mod.rs`,
-remaining message fields are in `message/mod.rs`, handshake and sequence rules
-are in `session/mod.rs`, and the exact fixture and malformed-input coverage are
+`crates/protocol/src/frame.rs`, command messages are in `command.rs`,
+remaining message fields are in `message.rs`, handshake and sequence rules
+are in `session.rs`, and the exact fixture and malformed-input coverage are
 under `crates/protocol/tests/`.

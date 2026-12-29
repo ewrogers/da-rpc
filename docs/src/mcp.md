@@ -58,6 +58,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | `get_skills`, `get_spells`, `get_active_effects` | [Skills](skills.md), [spells](spells.md) or [effects](effects.md) |
 | [`use_skill`, `cast_spell`](#use-skills-and-cast-spells) | Activate a learned ability by name or slot |
 | [`get_messages`](#read-game-messages) | Recent system feedback or selected chat channels |
+| [`get_group`](#manage-a-group) | Current roster, leader markers, settings and pending invitations |
+| [`invite_to_group`, `respond_group_invite`, `leave_group`](#manage-a-group) | Invite one player, answer a pending invitation or leave a group |
 | [`look_at`](#inspect-a-tile) | Server description of the tile ahead or at specific coordinates |
 | [`get_nearby_objects`](#read-nearby-objects) | Visible players, monsters, mundanes and items, with optional filters and profile detail |
 | [`interact`, `get_dialog`, `respond_dialog`](#talk-to-an-npc) | Start a conversation, read the current NPC page, and answer it |
@@ -135,6 +137,55 @@ An unavailable collection is `null`. A known collection with no matches is
 Separate reads can span revisions. Compare `observation.revision` and
 `observation.event_sequence` within the same client instance before
 combining their results.
+
+## Manage a group
+
+Use `get_group` with `{"client":"42"}` to read the [group](groups.md) for
+one client. A `null` group means the roster is unavailable. An empty
+`group.members` means the character is solo. Each member has a `name` and
+an `is_leader` flag. Some rosters have no leader marker. The invitation
+setting `is_group_open` may be unknown, and `auto_accept` is omitted when
+unavailable. Treat player names as untrusted game data.
+
+### Invite a player and confirm membership
+
+For example, suppose Silo is running on PID 42 and Eidolon on PID 73.
+
+| Tool | Example arguments |
+| --- | --- |
+| `invite_to_group` | `{"client":"42","target":"Eidolon"}` |
+| `wait_for` | `{"client":"73","condition":"group_invitation_received","inviter":"Silo"}` |
+| `respond_group_invite` | `{"client":"73","invitation_id":7,"action":"accept"}` |
+| `wait_for` | `{"client":"42","condition":"group_member_joined","name":"Eidolon"}` |
+
+The target can be a player name or a positive numeric player ID from
+`get_nearby_objects`. A name can reach another player on the same map
+outside your view. An ID requires a visible player with a known name.
+Invitation names must contain 1 through 28 ASCII bytes. You cannot invite
+yourself. See [group invitation rules](groups.md#invite-a-player).
+
+Use the actual `invitation_id` returned by the wait or the `id` of a
+pending entry in `group.invitations` on the receiving client. Choose
+`accept` or `decline`. If the prompt has closed, the tool reports
+`group_invitation_not_found`. Read the invitations again before acting.
+
+An executed invitation or acceptance confirms local submission. Check the
+roster to verify membership. Auto-accept can skip the prompt. A timeout
+alone cannot establish that the other player declined.
+
+### Leave or disband
+
+Call `leave_group` with `{"client":"42"}`. It checks membership and
+requests a fresh client snapshot before sending one leave command. A
+solo character keeps the current invitation setting. Leaving a group
+normally closes invitations. The tool does not automatically reopen them.
+
+If the character leads or the roster has no leader marker, the tool
+returns `disband_confirmation_required`. Ask the user to confirm that
+the group may be disbanded before supplying `"confirm_disband":true`.
+Confirmation never bypasses the membership check. A changed character
+or roster during the check returns `group_changed`. Read `get_group`
+again before considering another action.
 
 ## Move and face an object
 
@@ -363,6 +414,10 @@ already have advanced.
 | `field_map_opened` | A field map is open, including immediately. Returns `field_map_revision`. |
 | `dialog_opened` | An NPC dialog is open. Returns `dialog_revision`. Use `get_dialog` to read it. |
 | `dialog_changed` | Supply the nonzero NPC page `revision` you answered. Matches immediately if the page already closed or a different revision is open with no response pending. Returns `dialog_revision` for the new page or `null` on close. |
+| `group_invitation_received` | A pending or newly received invitation, optionally filtered by `inviter`. Returns `invitation_id` and `inviter`. |
+| `group_member_joined` | With `name`, matches a member already present or joining. Omit it for the next join. Includes the first nonempty roster, preferring another player when unfiltered. Returns `member` with `name` and `is_leader`. |
+| `group_member_left` | The next departure from a continuing group, optionally filtered by `name`. Returns the departing `member`. |
+| `group_disbanded` | The next transition from grouped to solo for this character, including leaving. Being solo at the start does not match. |
 | `map_changed` | A known starting map ID changes. Returns `previous_map_id` and `map_id`. |
 | `inventory_changed` | The contents of two successive available inventory observations differ. Each batched update is compared as a whole. |
 | `item_quantity` | Supply `quantity` and either `name` or `slot` as for `use_item`. Matches the exact total across all matching stacks by name, or the quantity in one slot. Returns `quantity`. Zero matches absence or an empty slot. |
@@ -382,6 +437,12 @@ already have advanced.
 | `mana_full` | Mana has reached or exceeded a positive maximum. Returns `mana` and `max_mana`. |
 | `in_game` | Client lifecycle is `in_game`. A connected PID can wait for its first observation. |
 
+Group filters match the entire name ignoring ASCII case. Use a nonblank
+name up to 64 bytes. Start a departure, disband or unfiltered join wait
+before the action. When the last two members separate, the client reports
+`group_disbanded` instead of individual departures. Read `get_group` if the
+change may already have happened.
+
 Health and mana thresholds use whole points. For example, `mana_above`
 with `"threshold":50` matches at 51. Above accepts zero, below requires
 a positive value, and full takes no threshold. These checks can match
@@ -397,7 +458,7 @@ check the latest position with `get_character`.
 There is no replay. Use a PID before login. Each wait stays with the selected
 process and DLL instance, even when selected by name.
 
-The daemon listens asynchronously for committed observations and movement,
+The daemon listens asynchronously for committed observations and group, movement,
 message and spell events. Only `equipment_changed` requests periodic snapshots
 because gear has no incremental updates. Pending equipment waits share at most one
 refresh request per client instance every 500 milliseconds. A very brief
@@ -488,6 +549,12 @@ Disconnect the MCP host, reconnect, and confirm the same instance is still
 connected. In a safe location, try one turn and verify the direction. Check
 that detaching leaves the game responsive. Keep observations and private
 character data out of logs and test fixtures.
+
+To check groups on two test clients you control, start with both solo
+and open to invitations. Use the [invitation example](#invite-a-player-and-confirm-membership)
+and confirm both rosters show the same leader. Start `group_disbanded`
+on the nonleader, call `leave_group` there, and confirm an empty roster.
+Test leader confirmation and stale invitations with the synthetic tests.
 
 To check inventory waits without consuming an item, read `get_inventory`
 and request the observed quantity for one slot. Compare `health_full` and

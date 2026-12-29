@@ -3,6 +3,7 @@
 The group resource shows who is adventuring together, who leads the group, and
 which invitations are waiting for an answer. daRPC follows the same group rules
 as the game client and lets the server confirm every roster or setting change.
+For MCP tools and waits, see [Manage a group](mcp.md#manage-a-group).
 
 | Use | Route or events |
 | --- | --- |
@@ -44,8 +45,9 @@ GroupInvitation {
 ```
 
 An empty `members` array means the character is adventuring alone. The leader
-is the member with `is_leader: true`. `group` is `null` outside a usable game
-world.
+is the member with `is_leader: true`. Some rosters omit the leader marker.
+When all flags are false, leadership is unknown. `group` is `null` outside a
+usable game world.
 
 `is_group_open` is the last setting confirmed by the server. It can be absent
 until daRPC observes the character's self-look data. `auto_accept` reports the
@@ -95,10 +97,12 @@ curl --request POST \
   "http://127.0.0.1:2626/clients/ZiLo/group/invite"
 ```
 
-`target` may be a player name or a visible player object ID. A supplied name
-does not need to be present in the client's visible objects, which lets a caller
-invite a known character elsewhere on the same map. Object IDs still require a
-visible player with a known name. The target cannot be the calling character.
+Supply a player name or a positive numeric player object ID in `target`.
+A name can reach a known character elsewhere on the same map, outside the
+client's view. An ID requires a visible player with a known name. Both forms
+require a name of 1 through 28 ASCII bytes with no control characters or
+leading or trailing whitespace. The caller cannot invite itself. daRPC checks
+the resolved name even when the caller's own object ID is unavailable.
 
 `group.invitation_sent` means the local client submitted the request. The game
 does not report a remote decline or acceptance directly. A closed group setting

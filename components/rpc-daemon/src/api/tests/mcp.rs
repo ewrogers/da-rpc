@@ -10,6 +10,7 @@ use serde_json::json;
 mod abilities;
 mod dialogs;
 mod feedback;
+mod group;
 mod inventory;
 mod navigation;
 mod nearby;
@@ -156,6 +157,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "wait_for",
         "get_message_dialogs",
         "get_messages",
+        "get_group",
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], true);
     }
@@ -173,6 +175,9 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "face_object",
         "walk_to_object",
         "select_field_map",
+        "invite_to_group",
+        "respond_group_invite",
+        "leave_group",
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], false);
     }
@@ -203,7 +208,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 26);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 30);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -236,6 +241,26 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert!(condition("walking_stopped")["properties"]["command_id"].is_object());
     assert!(condition("object_disappeared")["properties"]["object_id"].is_object());
     assert!(condition("field_map_opened").is_object());
+    let invite = &find("invite_to_group")["inputSchema"]["properties"]["target"];
+    assert_eq!(invite["anyOf"][0]["maxLength"], 28);
+    assert_eq!(invite["anyOf"][1]["minimum"], 1);
+    let answer = &find("respond_group_invite")["inputSchema"]["properties"];
+    assert_eq!(answer["invitation_id"]["minimum"], 1);
+    assert_eq!(answer["action"]["enum"], json!(["accept", "decline"]));
+    let leave = find("leave_group");
+    assert_eq!(leave["annotations"]["destructiveHint"], true);
+    assert_eq!(
+        leave["inputSchema"]["properties"]["confirm_disband"]["default"],
+        false
+    );
+    for (name, field) in [
+        ("group_invitation_received", "inviter"),
+        ("group_member_joined", "name"),
+        ("group_member_left", "name"),
+    ] {
+        assert_eq!(condition(name)["properties"][field]["maxLength"], 64);
+    }
+    assert!(condition("group_disbanded").is_object());
     let cast = &find("cast_spell")["inputSchema"];
     assert_eq!(
         cast["allOf"][0]["not"]["required"],

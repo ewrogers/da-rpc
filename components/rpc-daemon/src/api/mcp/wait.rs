@@ -1,5 +1,7 @@
 //! Read-only, bounded waits on a single connected client.
 
+mod group;
+
 use super::{
     ApiError, Destination, ItemSelector, Server, feedback, inventory, movement, navigation,
     snapshot,
@@ -11,6 +13,7 @@ use crate::{
         ability::{self, AbilitySelector},
         interaction::EquipmentSlotName,
     },
+    group::GroupMember,
     messages::{Message, MessageChannel},
     registry::{ClientIdentity, RegistrySnapshot},
     state::EquipmentSlot,
@@ -79,6 +82,23 @@ enum Condition {
         /// The dialog.revision of the page you answered.
         revision: NonZeroU32,
     },
+    /// A pending or newly received invitation, optionally from this exact player.
+    GroupInvitationReceived {
+        #[schemars(length(min = 1, max = darpc_game_client::GROUP_NAME_BYTES))]
+        inviter: Option<String>,
+    },
+    /// A named player is on the roster, or a new member joins if no name is supplied.
+    GroupMemberJoined {
+        #[schemars(length(min = 1, max = darpc_game_client::GROUP_NAME_BYTES))]
+        name: Option<String>,
+    },
+    /// The next departure from a continuing group, optionally filtered by member name.
+    GroupMemberLeft {
+        #[schemars(length(min = 1, max = darpc_game_client::GROUP_NAME_BYTES))]
+        name: Option<String>,
+    },
+    /// The next change from grouped to solo, including leaving your own group.
+    GroupDisbanded {},
     /// The map ID changes after this call starts.
     MapChanged {},
     /// The contents of the observed inventory change.
@@ -176,6 +196,17 @@ enum Outcome {
     DialogChanged {
         dialog_revision: Option<u32>,
     },
+    GroupInvitationReceived {
+        invitation_id: u32,
+        inviter: String,
+    },
+    GroupMemberJoined {
+        member: GroupMember,
+    },
+    GroupMemberLeft {
+        member: GroupMember,
+    },
+    GroupDisbanded,
     MapChanged {
         previous_map_id: u32,
         map_id: u32,
@@ -274,6 +305,17 @@ impl Condition {
             Self::MapChanged {} | Self::ObjectInRange { .. } if map_id(initial).is_none() => {
                 Err(invalid("A starting map is required"))
             }
+            Self::GroupInvitationReceived {
+                inviter: Some(ref name),
+            }
+            | Self::GroupMemberJoined {
+                name: Some(ref name),
+            }
+            | Self::GroupMemberLeft {
+                name: Some(ref name),
+            } if name.trim().is_empty() || name.len() > darpc_game_client::GROUP_NAME_BYTES => Err(
+                invalid("Group name filters must contain 1 through 64 bytes and cannot be blank"),
+            ),
             Self::HealthBelow { threshold: 0 } | Self::ManaBelow { threshold: 0 } => {
                 Err(invalid("threshold must be positive"))
             }
@@ -359,6 +401,14 @@ impl Condition {
                 Some(Outcome::DialogChanged {
                     dialog_revision: page.map(|d| d.revision),
                 })
+            }
+            Self::GroupInvitationReceived { .. } | Self::GroupMemberJoined { .. } => {
+                // After the baseline, consult ordered events even when several changes
+                // landed in the same observation.
+                if previous.is_some() {
+                    return None;
+                }
+                group::initial(self, current.group.as_ref()?)
             }
             Self::MapChanged {} => {
                 let previous_map_id = starting_map?;
@@ -488,6 +538,8 @@ impl Condition {
             }
             Self::InGame {} => Some(Outcome::InGame),
             Self::WalkingStopped { .. }
+            | Self::GroupMemberLeft { .. }
+            | Self::GroupDisbanded {}
             | Self::SpellFinished { .. }
             | Self::MessageReceived { .. }
             | Self::SkillReady(_)
@@ -562,17 +614,24 @@ pub(super) async fn next_event(
     }
 }
 
-// Walk stop reasons, instant spells and individual messages require ordered events.
+// Use the individual event sequence even when several updates share a commit.
 async fn match_event(
     mut events: broadcast::Receiver<PublishedEvent>,
     identity: ClientIdentity,
     baseline: u32,
     condition: &Condition,
+    character_name: Option<&str>,
 ) -> Result<(EventObservation, Outcome), ApiError> {
     loop {
         let (event, observed_at) = next_event(&mut events, identity, baseline).await?;
         let observation = EventObservation::new(identity.pid, identity, &event);
         let outcome = match (condition, event.update) {
+            (_, StateUpdate::Group(update)) => {
+                let Some(outcome) = group::event(condition, update, character_name) else {
+                    continue;
+                };
+                outcome
+            }
             (
                 Condition::WalkingStopped { command_id },
                 StateUpdate::Movement(MovementUpdate::Stopped {
@@ -712,6 +771,10 @@ pub(super) async fn run(
     let events = matches!(
         args.condition,
         Condition::WalkingStopped { .. }
+            | Condition::GroupInvitationReceived { .. }
+            | Condition::GroupMemberJoined { .. }
+            | Condition::GroupMemberLeft { .. }
+            | Condition::GroupDisbanded {}
             | Condition::SpellFinished { .. }
             | Condition::MessageReceived { .. }
     )
@@ -731,10 +794,24 @@ pub(super) async fn run(
     };
     drop(registry);
     let baseline = initial.as_ref().map(|s| s.event_sequence);
+    let character_name = if matches!(args.condition, Condition::GroupMemberJoined { name: None }) {
+        initial
+            .as_ref()
+            .and_then(|s| s.character.as_ref()?.name.clone())
+    } else {
+        None
+    };
     let event = async {
         match (events, baseline) {
             (Some(events), Some(sequence)) => {
-                match_event(events, identity, sequence, &args.condition).await
+                match_event(
+                    events,
+                    identity,
+                    sequence,
+                    &args.condition,
+                    character_name.as_deref(),
+                )
+                .await
             }
             _ => std::future::pending().await,
         }

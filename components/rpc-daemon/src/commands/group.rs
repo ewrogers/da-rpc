@@ -1,6 +1,7 @@
 use super::*;
 use darpc_model::WorldObject;
 use darpc_protocol::{GroupCommand, GroupInvitationAction, GroupText};
+use rmcp::schemars;
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -19,11 +20,12 @@ pub(crate) struct GroupInviteOptions {
     target: GroupTarget,
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema)]
 #[serde(untagged)]
-enum GroupTarget {
-    Name(String),
-    Id(u32),
+#[schemars(inline)]
+pub(crate) enum GroupTarget {
+    Name(#[schemars(length(min = 1, max = darpc_protocol::MAX_GROUP_NAME_LEN))] String),
+    Id(#[schemars(range(min = 1))] u32),
 }
 
 /// Toggles whether invitations are open, or leaves the current group and reopens them.
@@ -68,6 +70,64 @@ pub(crate) async fn toggle(
     .await
 }
 
+/// Leave once, without toggling solo invitations or automatically toggling a second time.
+pub(crate) async fn leave(
+    state: &ApiState,
+    identifier: &str,
+    confirm_disband: bool,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = action_client(state, identifier)?;
+    let conflict = |code, message| ApiError::new(StatusCode::CONFLICT, code, message, Some(pid));
+    let group = snapshot.group.as_ref().ok_or_else(|| {
+        conflict(
+            "group_unavailable",
+            "The current group roster is unavailable",
+        )
+    })?;
+    if group.members.is_empty() {
+        return Err(conflict("not_grouped", "The character is already solo"));
+    }
+    let character = snapshot.character.as_ref();
+    let name = character.and_then(|c| c.name.as_deref());
+    let me = group
+        .members
+        .iter()
+        .find(|m| name.is_some_and(|n| m.name.eq_ignore_ascii_case(n)))
+        .ok_or_else(|| {
+            conflict(
+                "group_member_unknown",
+                "Cannot identify the character on the roster",
+            )
+        })?;
+    // Some valid rosters contain no leader marker. Leaving may disband those groups too.
+    if !confirm_disband && (me.is_leader || !group.members.iter().any(|m| m.is_leader)) {
+        return Err(conflict(
+            "disband_confirmation_required",
+            "Leaving may disband the group. Confirm with the user before setting confirm_disband",
+        ));
+    }
+
+    // A toggle has different effects when solo or leading. Recheck the same instance before sending.
+    let current = snapshot_for(state, identity, SnapshotFreshness::Fresh).await?;
+    if current.lifecycle != ClientLifecycle::InGame
+        || current.character.as_ref().and_then(|c| c.id) != character.and_then(|c| c.id)
+        || current.character.as_ref().and_then(|c| c.name.as_deref()) != name
+        || current.group.as_ref().map(|g| &g.members) != Some(&group.members)
+    {
+        return Err(conflict(
+            "group_changed",
+            "Character or roster changed. Read get_group again",
+        ));
+    }
+    execute_action(
+        state,
+        pid,
+        identity,
+        ProtocolKind::Group(GroupCommand::Toggle),
+    )
+    .await
+}
+
 /// Invites a player using the normal client group request.
 #[utoipa::path(post, path = "/clients/{client}/group/invite", params(("client" = String, Path)), request_body = GroupInviteOptions, responses((status = 200, body = CommandStatus), (status = 202, body = CommandStatus), (status = 400, body = crate::api::ErrorState), (status = 404, body = crate::api::ErrorState), (status = 409, body = crate::api::ErrorState)))]
 pub(crate) async fn invite(
@@ -76,12 +136,31 @@ pub(crate) async fn invite(
     request: Result<Json<GroupInviteOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let name = resolve_player_name(pid, &snapshot, &request.target)?;
-    let target = GroupText::new(&name)
+    send_invitation(&state, &identifier, &request.target)
+        .await
+        .map(action_response)
+}
+
+pub(crate) async fn send_invitation(
+    state: &ApiState,
+    identifier: &str,
+    target: &GroupTarget,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = action_client(state, identifier)?;
+    let name = resolve_player_name(pid, &snapshot, target)?;
+    if snapshot
+        .character
+        .as_ref()
+        .and_then(|c| c.name.as_deref())
+        .is_some_and(|me| me.eq_ignore_ascii_case(name))
+    {
+        return Err(bad_request(pid, "a character cannot invite itself"));
+    }
+    let target = GroupText::new(name)
+        .filter(|_| name.trim() == name && !name.chars().any(char::is_control))
         .ok_or_else(|| bad_request(pid, "the player name cannot be sent as a group request"))?;
-    submit_action(
-        &state,
+    execute_action(
+        state,
         pid,
         identity,
         ProtocolKind::Group(GroupCommand::Invite(target)),
@@ -96,12 +175,13 @@ pub(crate) async fn accept(
     Path((identifier, invitation_id)): Path<(String, u32)>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     respond(
-        state,
-        identifier,
+        &state,
+        &identifier,
         invitation_id,
         GroupInvitationAction::Accept,
     )
     .await
+    .map(action_response)
 }
 
 /// Declines and closes a currently retained group invitation.
@@ -111,24 +191,25 @@ pub(crate) async fn decline(
     Path((identifier, invitation_id)): Path<(String, u32)>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     respond(
-        state,
-        identifier,
+        &state,
+        &identifier,
         invitation_id,
         GroupInvitationAction::Decline,
     )
     .await
+    .map(action_response)
 }
 
-async fn respond(
-    state: ApiState,
-    identifier: String,
+pub(crate) async fn respond(
+    state: &ApiState,
+    identifier: &str,
     invitation_id: u32,
     action: GroupInvitationAction,
-) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
+) -> Result<CommandStatus, ApiError> {
     if invitation_id == 0 {
         return Err(bad_request(0, "invitation_id must be greater than zero"));
     }
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
+    let (pid, identity, snapshot) = action_client(state, identifier)?;
     let invitation_exists = snapshot.group.as_ref().is_some_and(|group| {
         group
             .invitations
@@ -143,8 +224,8 @@ async fn respond(
             Some(pid),
         ));
     }
-    submit_action(
-        &state,
+    execute_action(
+        state,
         pid,
         identity,
         ProtocolKind::Group(GroupCommand::Respond {
@@ -155,23 +236,14 @@ async fn respond(
     .await
 }
 
-fn resolve_player_name(
+fn resolve_player_name<'a>(
     pid: u32,
-    snapshot: &GameSnapshot,
-    target: &GroupTarget,
-) -> Result<String, ApiError> {
+    snapshot: &'a GameSnapshot,
+    target: &'a GroupTarget,
+) -> Result<&'a str, ApiError> {
     let wanted = match target {
-        GroupTarget::Name(name) => {
-            if snapshot
-                .character
-                .as_ref()
-                .and_then(|character| character.name.as_deref())
-                .is_some_and(|character_name| character_name.eq_ignore_ascii_case(name))
-            {
-                return Err(bad_request(pid, "a character cannot invite itself"));
-            }
-            return Ok(name.clone());
-        }
+        GroupTarget::Name(name) => return Ok(name),
+        GroupTarget::Id(0) => return Err(bad_request(pid, "object ID must be greater than zero")),
         GroupTarget::Id(wanted) => wanted,
     };
 
@@ -202,14 +274,16 @@ fn resolve_player_name(
     {
         return Err(bad_request(pid, "a character cannot invite itself"));
     }
-    name.clone().filter(|name| !name.is_empty()).ok_or_else(|| {
-        ApiError::new(
-            StatusCode::CONFLICT,
-            "player_name_unavailable",
-            "the visible player does not have a known name",
-            Some(pid),
-        )
-    })
+    name.as_deref()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "player_name_unavailable",
+                "the visible player does not have a known name",
+                Some(pid),
+            )
+        })
 }
 
 fn bad_request(pid: u32, message: impl Into<String>) -> ApiError {

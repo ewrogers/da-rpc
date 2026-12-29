@@ -59,7 +59,7 @@ To use a release you need:
 
 To build daRPC, also install:
 
-- Rust stable with the `i686-pc-windows-msvc` and
+- Rust 1.100.1 with the `i686-pc-windows-msvc` and
   `x86_64-pc-windows-msvc` targets.
 - Visual Studio Build Tools with the Desktop development with C++ workload.
 - PowerShell for repository verification and release packaging scripts.

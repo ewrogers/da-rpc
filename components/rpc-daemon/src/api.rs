@@ -107,6 +107,10 @@ const SWAGGER_THEME: &str = include_str!("../assets/swagger-ayu.css");
 const DEFAULT_SERVER_PORT: u16 = 2610;
 const MAX_REQUEST_BODY: usize = 4 * 1024;
 
+// In debug builds the generated ApiDoc and nested ClientEvent schemas alone
+// exceed the default 1 MiB Windows main stack. Both entry points build them.
+pub(crate) const OPENAPI_STACK_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Clone)]
 pub(crate) struct ApiState {
     snapshot: Arc<RwLock<Arc<RegistrySnapshot>>>,
@@ -383,7 +387,7 @@ impl ApiState {
         }
         let previous = self
             .internal_message_sequence
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 Some(SequenceNumber::new(value).next().get())
             })
             .expect("internal message sequence update is infallible");
@@ -611,6 +615,7 @@ pub(crate) fn start(address: SocketAddrV4, state: ApiState) -> io::Result<ApiWor
 
     let worker = thread::Builder::new()
         .name("darpcd-http".into())
+        .stack_size(OPENAPI_STACK_BYTES)
         .spawn(move || {
             runtime.block_on(async move {
                 let listener = tokio::net::TcpListener::from_std(listener)?;

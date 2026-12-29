@@ -83,7 +83,14 @@ fn main() -> ExitCode {
 
 #[cfg(windows)]
 fn print_openapi() -> Result<(), String> {
-    let json = serde_json::to_string_pretty(&api::openapi())
+    let document = std::thread::Builder::new()
+        .name("darpcd-openapi".into())
+        .stack_size(api::OPENAPI_STACK_BYTES)
+        .spawn(api::openapi)
+        .map_err(|error| format!("failed to start OpenAPI generation: {error}"))?
+        .join()
+        .map_err(|_| "OpenAPI generation panicked".to_owned())?;
+    let json = serde_json::to_string_pretty(&document)
         .map_err(|error| format!("failed to serialize OpenAPI: {error}"))?;
     println!("{json}");
     Ok(())

@@ -308,17 +308,6 @@ impl SnapshotBuffer {
 
 const _: () = assert!(size_of::<SnapshotBuffer>() == SNAPSHOT_BUFFER_BYTES);
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snapshot_storage_is_reserved_off_stack() {
-        assert_eq!(size_of::<SnapshotBuffer>(), 64 * 1024);
-        assert!(size_of::<StoredPublication>() <= 64);
-    }
-}
-
 #[derive(Clone, Copy)]
 struct StoredPublication {
     request_generation: u32,
@@ -405,5 +394,16 @@ impl fmt::Display for CaptureFailure {
             Self::UnreadableMemory => formatter.write_str("client memory validation failed"),
             Self::AddressOverflow => formatter.write_str("client address arithmetic overflowed"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_storage_is_reserved_off_stack() {
+        assert_eq!(size_of::<SnapshotBuffer>(), 64 * 1024);
+        assert!(size_of::<StoredPublication>() <= 64);
     }
 }

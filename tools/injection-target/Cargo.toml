@@ -7,10 +7,8 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-[dependencies]
-darpc-game-client.workspace = true
-
 [target.'cfg(windows)'.dependencies]
+darpc-game-client.workspace = true
 windows-sys = { workspace = true, features = [
   "Win32_Graphics_Gdi",
   "Win32_Foundation",

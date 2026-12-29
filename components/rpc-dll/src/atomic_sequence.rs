@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 pub(crate) fn next_nonzero(counter: &AtomicU32) -> u32 {
     counter
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
             Some(SequenceNumber::new(value).next().get())
         })
         .map(|previous| SequenceNumber::new(previous).next().get())

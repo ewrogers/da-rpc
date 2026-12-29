@@ -3,6 +3,10 @@
 This chapter is for contributors building, testing, documenting, or reviewing
 daRPC. Player-facing API usage is documented under [Using daRPC](web-api.md).
 
+The workspace pins Rust 1.100.1 in `rust-toolchain.toml`. Use `cargo` from
+the checkout to pick up that version. Place a module named `example` in
+`example.rs` and its child modules under `example/`.
+
 The Rust workspace separates runtime components from shared domain and platform
 boundaries:
 
@@ -45,13 +49,13 @@ has only the x64 MSVC tools, install Rust's x64 host toolchain and run it under
 Windows x64 emulation from an x64 Developer Command Prompt:
 
 ```powershell
-rustup toolchain install stable-x86_64-pc-windows-msvc `
+rustup toolchain install 1.100.1-x86_64-pc-windows-msvc `
     --profile minimal `
     --force-non-host
-rustup +stable-x86_64-pc-windows-msvc target add i686-pc-windows-msvc
+rustup +1.100.1-x86_64-pc-windows-msvc target add i686-pc-windows-msvc
 
-cargo +stable-x86_64-pc-windows-msvc build -p rpc-daemon -p rpc-client
-cargo +stable-x86_64-pc-windows-msvc build `
+cargo +1.100.1-x86_64-pc-windows-msvc build -p rpc-daemon -p rpc-client
+cargo +1.100.1-x86_64-pc-windows-msvc build `
     -p loader -p rpc-dll -p injection-target `
     --target i686-pc-windows-msvc
 ```

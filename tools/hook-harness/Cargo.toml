@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-[dependencies]
+[target.'cfg(all(windows, target_arch = "x86"))'.dependencies]
 darpc-hook.workspace = true
 
 [lints]

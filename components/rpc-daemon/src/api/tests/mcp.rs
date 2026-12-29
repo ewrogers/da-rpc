@@ -9,6 +9,7 @@ use serde_json::json;
 
 mod abilities;
 mod bulletin;
+mod catalog;
 mod dialogs;
 mod exchange;
 mod feedback;
@@ -112,10 +113,19 @@ async fn routed_with_snapshot(
     refresh: Option<(SnapshotFreshness, ModelClientSnapshot)>,
     expected: Option<CommandKind>,
 ) -> Value {
+    routed_with_state(state_with_snapshot(snapshot), name, args, refresh, expected).await
+}
+
+async fn routed_with_state(
+    state: ApiState,
+    name: &str,
+    args: Value,
+    refresh: Option<(SnapshotFreshness, ModelClientSnapshot)>,
+    expected: Option<CommandKind>,
+) -> Value {
     let (sender, receiver) = mpsc::sync_channel(1);
     let (events, _events) = mpsc::channel();
-    let (_, registry) = state_and_registry_with_snapshot(snapshot);
-    let state = ApiState::new(registry.snapshot(), Arc::new(FakeLifecycle), events);
+    let state = ApiState { events, ..state };
     let app = enabled(state.with_command_sender(sender));
     let worker = std::thread::spawn(move || {
         let receive = || {
@@ -186,8 +196,12 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 67);
     let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
     for name in [
+        "get_shop_items",
+        "get_bank_items",
+        "get_repair_quote",
         "get_slot_layout",
         "get_snapshot",
         "get_nearby_objects",
@@ -306,6 +320,19 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
             assert!(schema["properties"].get("all").is_none());
         }
     }
+    let buy = find("buy_item");
+    assert_eq!(buy["annotations"]["readOnlyHint"], false);
+    assert_eq!(buy["annotations"]["destructiveHint"], true);
+    assert_eq!(buy["annotations"]["idempotentHint"], false);
+    let schema = &buy["inputSchema"];
+    assert_eq!(schema["required"], json!(["client", "revision", "name"]));
+    assert_eq!(schema["properties"]["quantity"]["default"], 1);
+    assert!(schema["properties"]["max_price"].is_object());
+    for name in ["get_shop_items", "get_bank_items"] {
+        let page = &find(name)["inputSchema"]["properties"];
+        assert_eq!(page["count"]["default"], 20);
+        assert_eq!(page["count"]["maximum"], 100);
+    }
     let respond = &find("respond_dialog")["inputSchema"];
     assert_eq!(respond["oneOf"].as_array().unwrap().len(), 5);
     let select = respond["oneOf"]
@@ -333,7 +360,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 58);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 62);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -605,6 +632,13 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         );
         assert_eq!(target["anyOf"][2]["properties"]["name"]["minLength"], 1);
     }
+    for name in ["gold_increased", "gold_decreased"] {
+        assert!(condition(name)["properties"]["from"].is_object());
+    }
+    assert!(condition("dialog_closed").is_object());
+    let ready = &condition("dialog_ready")["properties"];
+    assert!(ready["npc"].is_object());
+    assert!(ready["interaction"].is_object());
     let quantity = condition("item_quantity");
     assert_eq!(quantity["properties"]["quantity"]["minimum"], 0);
     for input in [

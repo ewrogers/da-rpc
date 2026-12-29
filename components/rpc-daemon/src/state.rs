@@ -6,6 +6,23 @@ use darpc_model::{
 use serde::Serialize;
 use utoipa::ToSchema;
 
+/// A baseline for comparisons that must stay within one character and world.
+pub(crate) fn prior_character<'a>(
+    previous: Option<&'a ModelClientSnapshot>,
+    current: &ModelClientSnapshot,
+) -> Option<&'a ModelCharacterSnapshot> {
+    let previous = previous?;
+    let before = previous.character.as_ref()?;
+    let after = current.character.as_ref()?;
+    (previous.lifecycle == ModelClientLifecycle::InGame
+        && current.lifecycle == ModelClientLifecycle::InGame
+        && previous.world_generation == current.world_generation
+        && before.id.is_some()
+        && before.id == after.id
+        && before.name == after.name)
+        .then_some(before)
+}
+
 #[derive(Debug, Eq, PartialEq, Serialize, ToSchema)]
 pub(crate) struct ObservationMetadata {
     /// Source game process identifier.

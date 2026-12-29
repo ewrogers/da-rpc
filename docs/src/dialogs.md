@@ -104,6 +104,9 @@ implementation retains up to 512 rows in an observed packet of at most 8 KiB.
 Opening a bank's Withdraw choice follows the same conversation flow as Buy.
 Use the current choice text to find it; choice indexes vary by menu. Category
 labels are not part of the RPC state, and no category-tab action is needed.
+The [MCP shop and bank tools](mcp.md#browse-a-shop-or-bank) distinguish
+these lists by the observed Buy or Withdraw Item selection. An item list
+alone does not identify which service supplied it.
 
 ## Start a conversation
 

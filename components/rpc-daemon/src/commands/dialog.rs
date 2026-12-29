@@ -190,9 +190,63 @@ pub(crate) async fn respond(
     revision: u32,
     response: DialogResponse,
 ) -> Result<CommandStatus, ApiError> {
-    let (pid, identity, snapshot) = action_client(state, identifier)?;
+    let (_, identity, snapshot) = action_client(state, identifier)?;
+    respond_on(state, identity, &snapshot, revision, response).await
+}
+
+/// Keep the reviewed shop, character and price bound to the same client.
+/// The native selection also checks the revision and quantity on execution.
+pub(crate) async fn purchase(
+    state: &ApiState,
+    identity: ClientIdentity,
+    reviewed: &GameSnapshot,
+    index: u16,
+    quantity: u8,
+    total: u64,
+) -> Result<CommandStatus, ApiError> {
+    let pid = identity.pid;
+    let stale = || {
+        conflict(
+            pid,
+            "stale_dialog",
+            "Reopen the shop and check the item and price again",
+        )
+    };
+    let page = reviewed.dialog.as_ref().ok_or_else(stale)?;
+    let fresh = snapshot_for(state, identity, SnapshotFreshness::Fresh).await?;
+    if fresh.lifecycle != ClientLifecycle::InGame
+        || crate::state::prior_character(Some(reviewed), &fresh).is_none()
+        || fresh.dialog.as_ref() != Some(page)
+    {
+        return Err(stale());
+    }
+    if u64::from(fresh.character.as_ref().ok_or_else(stale)?.gold) < total {
+        return Err(conflict(
+            pid,
+            "insufficient_gold",
+            "The purchase exceeds carried gold",
+        ));
+    }
+    respond_on(
+        state,
+        identity,
+        &fresh,
+        page.revision,
+        DialogResponse::Select { index, quantity },
+    )
+    .await
+}
+
+async fn respond_on(
+    state: &ApiState,
+    identity: ClientIdentity,
+    snapshot: &GameSnapshot,
+    revision: u32,
+    response: DialogResponse,
+) -> Result<CommandStatus, ApiError> {
+    let pid = identity.pid;
     let allow_pending = matches!(response, DialogResponse::Close {});
-    let page = dialog(pid, &snapshot, revision, allow_pending)?;
+    let page = dialog(pid, snapshot, revision, allow_pending)?;
     let action = match response {
         DialogResponse::Select { index, quantity } => {
             if quantity == 0 || !valid_selection(&page.interaction, index, quantity) {
@@ -272,14 +326,9 @@ fn dialog(
 fn valid_selection(interaction: &DialogInteraction, index: u16, quantity: u8) -> bool {
     match interaction {
         DialogInteraction::Choices(values) => values.iter().any(|value| value.index == index),
-        DialogInteraction::Items(values) => values
-            .iter()
-            .find(|value| value.index == index)
-            .is_some_and(|value| {
-                value
-                    .available_quantity
-                    .map_or(quantity == 1, |available| quantity <= available)
-            }),
+        DialogInteraction::Items(values) => {
+            crate::dialog::valid_item_selection(values, index, quantity)
+        }
         DialogInteraction::Inventory(values)
         | DialogInteraction::Spells(values)
         | DialogInteraction::Skills(values) => values.iter().any(|value| value.index == index),

@@ -57,6 +57,9 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`get_slot_layout`](#organize-slots) | Occupied and empty inventory, skill or spell slots |
 | [`swap_items`, `swap_skills`, `swap_spells`](#organize-slots) | Swap two entries in a panel or move one to an empty slot |
 | [`use_item`, `unequip`, `pickup_item`](#use-and-pick-up-items) | Use or equip an inventory item, remove gear, or pick up an item at a tile |
+| [`get_shop_items`, `get_bank_items`](#browse-a-shop-or-bank) | Filter and page through the open Buy or Withdraw Item list |
+| [`buy_item`](#buy-an-item) | Select one reviewed shop row with an optional total price limit |
+| [`get_repair_quote`](#check-a-repair-quote) | Check a single repair cost and gold shortfall without accepting |
 | [`deposit_item`, `withdraw_item`](#bank-sell-and-repair-items) | Ask a nearby banker to store or return a named item |
 | [`sell_item`, `repair_item`](#bank-sell-and-repair-items) | Ask an NPC to buy an item or repair gear |
 | [`drop_item`, `drop_gold`](#drop-or-give-items-and-gold) | Drop one stack quantity or a gold amount at an explicit tile |
@@ -617,6 +620,79 @@ answering the NPC. For example, if you sold your last Rum and started with
 Check the signed `delta` against the expected price. Another action can also
 change your balance.
 
+## Browse a shop or bank
+
+[Talk to an NPC](#talk-to-an-npc) and read `get_dialog`. Use `respond_dialog`
+to select **Buy** or **Withdraw Item** by its current choice index. The
+two services share the same [item list format](dialogs.md#select-items-across-tabs-and-pages).
+daRPC identifies the service from that choice and the NPC's reply.
+If selecting an item leads directly to a refreshed list from the same
+NPC, you can keep browsing without reopening the menu. A different NPC,
+an intervening prompt or a gap in dialog history clears that context.
+On `wrong_merchant_page`, reopen the service through `respond_dialog`.
+
+For example, if Buy is choice 2 on revision 7 for NPC 3, browse the shop
+with these calls.
+
+| Tool | Example arguments |
+| --- | --- |
+| `respond_dialog` | `{"client":"42","revision":7,"action":"select","index":2}` |
+| `wait_for` | `{"client":"42","condition":"dialog_ready","npc":3,"interaction":"items"}` |
+| `get_shop_items` | `{"client":"42","name":"rum","count":10}` |
+
+After selecting Withdraw Item at a bank, call `get_bank_items` with
+`{"client":"42","name":"arrow"}`. Both tools read the current list without
+selecting anything. Optional `name` matches a substring ignoring ASCII case.
+`total` counts matches before paging. `skip` defaults to 0 and `count` defaults
+to 20, with a range of 1 to 100.
+
+The result includes the dialog `revision`, `npc_id`, `npc`, `observation`
+and `items`. Each row keeps its original `index` across tabs and pages.
+`available_quantity` is `null` when the NPC does not report a quantity.
+Shop rows include `price` when supplied. Bank rows omit prices.
+
+### Buy an item
+
+Record your inventory count and carried gold first. If the shop returned
+Rum at index 5 on revision 9, you can buy one for up to 15 gold with
+`buy_item` and the following arguments.
+
+```json
+{"client":"42","revision":9,"name":"Rum","index":5,"max_price":15}
+```
+
+The full name must match, ignoring ASCII case. The optional `index` must
+match that name. Ordinary menus send the name alone, so duplicate names
+are rejected. Extended menus use record IDs and require an index for a
+duplicate name. `quantity` defaults to 1. Larger orders require a reported
+`available_quantity` at least as large as the order.
+
+`max_price` limits the **total displayed cost** in gold, calculated as
+`price` times `quantity`. The tool rejects missing prices, insufficient
+gold and stale pages. It refreshes the same client before submitting a
+single selection. The server decides the final outcome. Check the next
+dialog for a prompt and verify `item_quantity_increased` and `gold_decreased`
+with the pre-purchase counts in `from` before considering another attempt.
+
+If the shop stays open, wait for `dialog_changed` with the revision you
+submitted. Call `get_shop_items` again and use the new revision, indexes
+and prices for any further order. A refreshed list alone does not confirm
+that the purchase succeeded.
+
+### Check a repair quote
+
+Choose **Fix Item** and the damaged inventory row through `respond_dialog`.
+Wait for the confirmation and call `get_repair_quote` with `{"client":"42"}`.
+It reads the current Yes/No page without answering it. For a 120 gold repair
+with 95 gold on hand, the result includes `"cost":120`, `"gold":95`,
+`"affordable":false` and `"shortfall":25`.
+
+The parser recognizes the English single-item prompt “I'll need 120 gold
+coins to fix that. Ok?” and the singular “coin” form. Other prompts return
+`repair_quote_unavailable`. Verify the item you selected before accepting.
+The confirmation can omit the item name. Use `get_dialog` and the current
+`revision` to answer it separately.
+
 ## Bank, sell and repair items
 
 Stand near an NPC that offers the service. Each tool submits one
@@ -856,6 +932,8 @@ already have advanced.
 | `walking_stopped` | Next [walk stop event](movement.md#stop-reasons). Returns `source`, `current`, `destination`, `reached_destination` and `reason`. Optional `command_id` matches the walk that ended, even if a different action stopped it. An idle snapshot alone cannot supply a reason. |
 | `field_map_opened` | A field map is open, including immediately. Returns `field_map_revision`. |
 | `dialog_opened` | An NPC dialog is open. Returns `dialog_revision`. Use `get_dialog` to read it. |
+| `dialog_ready` | A supported NPC dialog is open with no response pending. Optionally match `npc` by positive object ID or full speaker name ignoring ASCII case, and `interaction` by `message`, `choices`, `input`, `items`, `inventory`, `spells` or `skills`. Returns `npc_id`, `npc`, `interaction` and `dialog_revision`. Can match immediately. |
+| `dialog_closed` | No NPC dialog is open in game. Can match immediately. |
 | `dialog_changed` | Supply the nonzero NPC page `revision` you answered. Matches immediately if the page already closed or a different revision is open with no response pending. Returns `dialog_revision` for the new page or `null` on close. |
 | `bulletin_opened` | A board or mailbox session is open, including one already visible. Returns `bulletin_revision`, `view`, `section_id` and `entry_id`. |
 | `bulletin_changed` | A different bulletin revision with no pending operation. Optional `revision` gives the previous revision. Omit it to wait for the next change. Optionally filter by `view`, `section_id` and `entry_id`. Returns the same fields as `bulletin_opened`. |
@@ -884,6 +962,7 @@ already have advanced.
 | `durability_increased` | [An item's durability](#verify-an-npc-request) rises in the same slot. Includes `previous_durability` and positive `delta`. |
 | `durability_full` | The selected item's durability equals its positive maximum. Can match immediately. |
 | `gold_changed` | Returns `previous_gold`, `gold` and signed `delta`. Supply an optional pre-action balance in `from` for an immediate comparison. Otherwise waits for a balance change after the call starts. |
+| `gold_increased`, `gold_decreased` | Carried gold rose or fell, respectively. Optional `from` supplies a fixed pre-action balance and allows an immediate match. Otherwise compares successive committed observations for the same character and world. Returns `previous_gold`, `gold` and signed `delta`. |
 | `equipment_changed` | Returns the first equipment `slot` where an item was added, removed, or changed. Supply `slot` to watch one slot. Compares name, sprite and dye color. Durability changes and outgoing requests alone do not match. |
 | `player_visible` | A player with the given `name` is in view. Includes hidden players by default. Set `include_hidden` to false to exclude them. Returns `object_id`, `name`, `x`, `y` and `is_hidden`. |
 | `player_inspected` | Same player filters and result as `player_visible`. Also requires a cached profile and returns `inspected_tick_ms`. |
@@ -1052,6 +1131,15 @@ equipment on a character with inventory space, read `get_equipment`, start
 a slot-specific wait, and remove a piece of gear you can equip again. Verify
 that the slot clears and the item appears in inventory. Use its new inventory
 slot to equip it again and confirm the original gear is back.
+
+To check the merchant tools, select Buy through `respond_dialog`, wait for
+`dialog_ready` with `interaction` set to `items` and compare a filtered
+`get_shop_items` page with `get_dialog`. Check `get_bank_items` at a bank
+the same way. For a repair, compare `get_repair_quote` with the prompt,
+decline and check `dialog_closed` after closing the conversation. Only
+test `buy_item` with an approved budget. Verify the inventory increase
+and gold decrease independently. If the merchant refreshes the list,
+verify that `get_shop_items` returns the new revision without reopening Buy.
 
 To check banking, use a low-value item and allow for possible fees. Record
 the count, deposit one item and verify the decrease. Withdraw it and confirm

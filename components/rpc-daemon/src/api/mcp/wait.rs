@@ -1,6 +1,7 @@
 //! Read-only, bounded waits on a single connected client.
 
 mod bulletin;
+mod dialog;
 mod exchange;
 mod ground;
 mod group;
@@ -29,7 +30,7 @@ use crate::{
     group::GroupMember,
     messages::Message,
     registry::{ClientIdentity, RegistrySnapshot},
-    state::EquipmentSlot,
+    state::{EquipmentSlot, prior_character},
     stream::{EventObservation, PublishedEvent, TilePosition, WalkingStopReason},
 };
 use axum::http::StatusCode;
@@ -93,6 +94,10 @@ enum Condition {
     FieldMapOpened {},
     /// A current NPC dialog is open.
     DialogOpened {},
+    /// An answerable NPC page is ready, optionally matching an NPC and interaction.
+    DialogReady(dialog::Filter),
+    /// No NPC dialog is open. Can match immediately.
+    DialogClosed {},
     /// The given NPC page closed or a different page is ready for a response.
     DialogChanged {
         /// The dialog.revision of the page you answered.
@@ -175,6 +180,10 @@ enum Condition {
     DurabilityFull(items::DurabilityTarget),
     /// Gold differs from the supplied pre-action balance or the balance at the start of the wait.
     GoldChanged { from: Option<u32> },
+    /// Carried gold rises. Supply a pre-action balance to match immediately.
+    GoldIncreased { from: Option<u32> },
+    /// Carried gold falls. Supply a pre-action balance to match immediately.
+    GoldDecreased { from: Option<u32> },
     /// A worn item changes, optionally in one equipment slot. Ignores durability wear.
     EquipmentChanged { slot: Option<EquipmentSlotName> },
     /// A named player is in the tracked view, including hidden draws by default.
@@ -256,6 +265,23 @@ pub(super) struct WaitResult {
 }
 
 #[derive(Serialize)]
+struct GoldChange {
+    previous_gold: u32,
+    gold: u32,
+    delta: i64,
+}
+
+impl GoldChange {
+    fn between(previous_gold: u32, gold: u32) -> Self {
+        Self {
+            previous_gold,
+            gold,
+            delta: i64::from(gold) - i64::from(previous_gold),
+        }
+    }
+}
+
+#[derive(Serialize)]
 #[serde(tag = "condition", rename_all = "snake_case")]
 enum Outcome {
     Arrived {
@@ -276,6 +302,8 @@ enum Outcome {
     DialogOpened {
         dialog_revision: u32,
     },
+    DialogReady(dialog::Ready),
+    DialogClosed,
     DialogChanged {
         dialog_revision: Option<u32>,
     },
@@ -360,11 +388,9 @@ enum Outcome {
         delta: u32,
     },
     DurabilityFull(items::Durability),
-    GoldChanged {
-        previous_gold: u32,
-        gold: u32,
-        delta: i64,
-    },
+    GoldChanged(GoldChange),
+    GoldIncreased(GoldChange),
+    GoldDecreased(GoldChange),
     EquipmentChanged {
         slot: EquipmentSlot,
     },
@@ -477,21 +503,6 @@ fn first_missing(from: &[WorldObject], other: &[WorldObject]) -> Option<u32> {
         .find(|id| !ids.contains(id))
 }
 
-fn prior_character<'a>(
-    previous: Option<&'a ClientSnapshot>,
-    current: &ClientSnapshot,
-) -> Option<&'a darpc_model::CharacterSnapshot> {
-    let previous = previous?;
-    let before = previous.character.as_ref()?;
-    let after = current.character.as_ref()?;
-    (previous.lifecycle == ClientLifecycle::InGame
-        && previous.world_generation == current.world_generation
-        && before.id.is_some()
-        && before.id == after.id
-        && before.name == after.name)
-        .then_some(before)
-}
-
 impl Condition {
     fn validate(&self, pid: u32, initial: &ClientSnapshot) -> Result<(), ApiError> {
         let invalid =
@@ -503,6 +514,9 @@ impl Condition {
             Self::GroundItemAppeared(_)
             | Self::GroundItemDisappeared(_)
             | Self::PickupFailed(_) => ground::validate(pid, initial, self),
+            Self::DialogReady(ref filter) if !filter.valid() => Err(invalid(
+                "Supply a positive NPC ID or nonblank speaker name up to 255 bytes",
+            )),
             Self::MapChanged {} | Self::ObjectInRange { .. } if map_id(initial).is_none() => {
                 Err(invalid("A starting map is required"))
             }
@@ -646,6 +660,10 @@ impl Condition {
             Self::DialogOpened {} => Some(Outcome::DialogOpened {
                 dialog_revision: current.dialog.as_ref()?.revision,
             }),
+            Self::DialogReady(ref filter) => filter
+                .ready(current.dialog.as_ref()?)
+                .map(Outcome::DialogReady),
+            Self::DialogClosed {} => current.dialog.is_none().then_some(Outcome::DialogClosed),
             Self::DialogChanged { revision } => {
                 let page = current.dialog.as_ref();
                 if page.is_some_and(|d| d.revision == revision.get() || d.response_pending) {
@@ -732,13 +750,23 @@ impl Condition {
                 .filter(|change| change.delta < 0)
                 .map(Outcome::ItemQuantityDecreased),
             Self::GoldChanged { from } => {
-                let previous_gold = from.or_else(|| prior.map(|old| old.gold))?;
-                let gold = character?.gold;
-                (gold != previous_gold).then_some(Outcome::GoldChanged {
-                    previous_gold,
-                    gold,
-                    delta: i64::from(gold) - i64::from(previous_gold),
-                })
+                let before = from.or_else(|| prior.map(|old| old.gold))?;
+                let change = GoldChange::between(before, character?.gold);
+                (change.delta != 0).then_some(Outcome::GoldChanged(change))
+            }
+            Self::GoldIncreased { from } | Self::GoldDecreased { from } => {
+                let before =
+                    from.or_else(|| prior_character(previous, current).map(|old| old.gold))?;
+                let change = GoldChange::between(before, character?.gold);
+                match self {
+                    Self::GoldIncreased { .. } if change.delta > 0 => {
+                        Some(Outcome::GoldIncreased(change))
+                    }
+                    Self::GoldDecreased { .. } if change.delta < 0 => {
+                        Some(Outcome::GoldDecreased(change))
+                    }
+                    _ => None,
+                }
             }
             Self::EquipmentChanged { slot } => {
                 let slot = inventory::changed_slot(

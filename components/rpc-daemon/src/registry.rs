@@ -1,3 +1,4 @@
+use crate::{dialog::ItemListSource, state::prior_character};
 use darpc_model::{ClientSnapshot as GameSnapshot, StateEvent, WorldObject};
 use darpc_protocol::{Architecture, Hello};
 use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
@@ -107,6 +108,7 @@ struct ClientRecord {
     hello: Hello,
     selected_version: u16,
     snapshot: Option<Arc<GameSnapshot>>,
+    item_list_source: Option<ItemListSource>,
     snapshot_reason: Option<String>,
 }
 
@@ -168,6 +170,7 @@ pub(crate) struct ClientSnapshot {
     pub(crate) hello: Option<Hello>,
     pub(crate) selected_version: Option<u16>,
     pub(crate) game_snapshot: Option<Arc<GameSnapshot>>,
+    pub(crate) item_list_source: Option<ItemListSource>,
     pub(crate) snapshot_reason: Option<String>,
     pub(crate) reason: Option<String>,
 }
@@ -214,6 +217,14 @@ impl Registry {
                     return CommitOutcome::Ignored;
                 }
                 let previous = record.snapshot.clone();
+                if record.snapshot_reason.is_some()
+                    || prior_character(previous.as_deref(), &snapshot).is_none()
+                    || previous
+                        .as_ref()
+                        .is_none_or(|old| old.dialog != snapshot.dialog)
+                {
+                    record.item_list_source = None;
+                }
                 let current = Arc::from(snapshot);
                 record.snapshot = Some(Arc::clone(&current));
                 record.snapshot_reason = None;
@@ -267,9 +278,13 @@ impl Registry {
                     };
                 }
                 let mut next = current.as_ref().clone();
+                let mut source = record.item_list_source;
                 let mut committed = Vec::with_capacity(events.len());
                 for state_event in &events {
                     let replaced_players = replaced_players(&next, &state_event.update);
+                    if let darpc_model::StateUpdate::Dialog(update) = &state_event.update {
+                        source = ItemListSource::observe(source, next.dialog.as_ref(), update);
+                    }
                     if let Err(error) = next.apply_event(state_event.clone()) {
                         let reason = format!("event reduction failed: {error}");
                         record.snapshot_reason = Some(reason.clone());
@@ -281,6 +296,9 @@ impl Registry {
                     }
                     committed.push(replaced_players);
                 }
+                record.item_list_source = source.filter(|_| {
+                    next.dialog.is_some() && prior_character(Some(current), &next).is_some()
+                });
                 let current = Arc::new(next);
                 record.snapshot = Some(Arc::clone(&current));
                 record.snapshot_reason = None;
@@ -328,6 +346,7 @@ impl Registry {
                         hello: *hello,
                         selected_version: *selected_version,
                         snapshot: None,
+                        item_list_source: None,
                         snapshot_reason: None,
                     },
                 );
@@ -409,6 +428,7 @@ impl Registry {
                     hello: record.map(|record| record.hello),
                     selected_version: record.map(|record| record.selected_version),
                     game_snapshot: record.and_then(|record| record.snapshot.clone()),
+                    item_list_source: record.and_then(|record| record.item_list_source),
                     snapshot_reason: record.and_then(|record| record.snapshot_reason.clone()),
                     reason,
                 }

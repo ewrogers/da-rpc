@@ -2,6 +2,7 @@
 
 mod bulletin;
 mod capture;
+mod catalog;
 mod feedback;
 mod inventory;
 mod merchant;
@@ -20,7 +21,9 @@ use crate::commands::{
     ability, dialog, exchange::checked as exchange, field_map, group, interaction, legend, message,
     message_dialog, movement, player, slots::Panel, who,
 };
+use crate::dialog::ItemListSource;
 use bulletin::{CloseBulletin, GetBulletin, NavigateBulletin, OpenBulletin};
+use catalog::{Browse, BuyItem};
 use feedback::{GetMessages, LookAt};
 use interaction::transfer::{self, Asset, Target};
 use inventory::{DropGold, DropItem, GiveGold, GiveItem, ItemSelector};
@@ -510,6 +513,35 @@ impl Server {
     async fn pickup_item(&self, Parameters(arg): Parameters<TileTarget>) -> ToolResult {
         let position = Destination { x: arg.x, y: arg.y };
         command(interaction::pick_up(&self.state, &arg.client, position).await)
+    }
+
+    /// Browse the open Buy list by name. Select Buy through respond_dialog first.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_shop_items(&self, Parameters(arg): Parameters<Browse>) -> ToolResult {
+        result(catalog::browse(&self.state, arg, ItemListSource::Shop))
+    }
+
+    /// Purchase one shop row by name and revision. Set max_price to limit the total displayed cost.
+    /// Can spend gold. Check item_quantity_increased and gold_decreased before retrying.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn buy_item(&self, Parameters(arg): Parameters<BuyItem>) -> ToolResult {
+        command(catalog::buy(&self.state, arg).await)
+    }
+
+    /// Browse stored items on the open Withdraw Item list. Select it through respond_dialog first.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_bank_items(&self, Parameters(arg): Parameters<Browse>) -> ToolResult {
+        result(catalog::browse(&self.state, arg, ItemListSource::Bank))
+    }
+
+    /// Read cost, affordability and shortfall from the open repair confirmation. Never accepts it.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_repair_quote(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
+        result(catalog::quote(&self.state, &arg.client))
     }
 
     /// Ask a nearby banker to deposit an item. Check item_quantity_decreased for the result.

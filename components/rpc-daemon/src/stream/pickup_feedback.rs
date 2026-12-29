@@ -12,13 +12,18 @@ const LIMIT_SEPARATOR: &str = ", you can't have more than ";
 #[derive(Clone, Debug)]
 pub(crate) struct PickupFeedback {
     attempt: PendingPickup,
-    item_name: String,
-    limit: u32,
+    pub(crate) item_name: String,
+    pub(crate) limit: u32,
+    pub(crate) reason: ItemPickupFailureReason,
     feedback: String,
     elapsed_ms: u32,
 }
 
 impl PickupFeedback {
+    pub(crate) fn target(&self) -> (darpc_model::TilePosition, u8) {
+        (self.attempt.position, self.attempt.destination_slot)
+    }
+
     pub(super) fn into_event(self, observation: EventObservation) -> ClientEvent {
         ClientEvent::ItemPickupFailed(ItemPickupFailed {
             observation,
@@ -26,7 +31,7 @@ impl PickupFeedback {
             position: self.attempt.position.into(),
             item_name: self.item_name,
             limit: self.limit,
-            reason: ItemPickupFailureReason::CarryLimit,
+            reason: self.reason,
             feedback: self.feedback,
             submitted_tick_ms: self.attempt.submitted_tick_ms,
             elapsed_ms: self.elapsed_ms,
@@ -141,6 +146,7 @@ impl PickupFeedbackTracker {
         let attempt = self.pending.pop_front()?;
         Some(PickupFeedback {
             elapsed_ms: tick_ms.wrapping_sub(attempt.submitted_tick_ms),
+            reason: ItemPickupFailureReason::CarryLimit,
             attempt,
             item_name,
             limit,

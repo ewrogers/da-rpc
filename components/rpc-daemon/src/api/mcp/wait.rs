@@ -2,6 +2,7 @@
 
 mod bulletin;
 mod exchange;
+mod ground;
 mod group;
 mod online;
 mod players;
@@ -131,6 +132,12 @@ enum Condition {
     MapChanged {},
     /// The contents of the observed inventory change.
     InventoryChanged {},
+    /// A new ground item enters view. An explicit object_id can match immediately.
+    GroundItemAppeared(ground::Filter),
+    /// A matching ground item leaves view after this wait starts.
+    GroundItemDisappeared(ground::Filter),
+    /// The next carry-limit rejection correlated with a single pickup attempt.
+    PickupFailed(ground::PickupFilter),
     /// An exact quantity is held. Specify either an item name or a slot.
     ItemQuantity(ItemQuantity),
     /// Gold differs from the supplied pre-action balance or the balance at the start of the wait.
@@ -282,6 +289,16 @@ enum Outcome {
         map_id: u32,
     },
     InventoryChanged,
+    GroundItemAppeared(ground::Item),
+    GroundItemDisappeared(ground::Item),
+    PickupFailed {
+        x: i32,
+        y: i32,
+        destination_slot: u8,
+        item_name: String,
+        limit: u32,
+        reason: crate::stream::ItemPickupFailureReason,
+    },
     ItemQuantity {
         quantity: u64,
     },
@@ -410,6 +427,9 @@ impl Condition {
             Self::Arrived { x, y } => {
                 movement::validate_destination(pid, initial, Destination { x, y })
             }
+            Self::GroundItemAppeared(_)
+            | Self::GroundItemDisappeared(_)
+            | Self::PickupFailed(_) => ground::validate(pid, initial, self),
             Self::MapChanged {} | Self::ObjectInRange { .. } if map_id(initial).is_none() => {
                 Err(invalid("A starting map is required"))
             }
@@ -574,6 +594,7 @@ impl Condition {
                 let after = character?.inventory.as_ref()?;
                 (before != after).then_some(Outcome::InventoryChanged)
             }
+            Self::GroundItemAppeared(ref filter) if previous.is_none() => filter.initial(current),
             Self::ItemQuantity(ref query) => {
                 let quantity = query.item.quantity(character?.inventory.as_deref()?)?;
                 (quantity == query.quantity).then_some(Outcome::ItemQuantity { quantity })
@@ -689,6 +710,9 @@ impl Condition {
             }
             Self::InGame {} => Some(Outcome::InGame),
             Self::WalkingStopped { .. }
+            | Self::GroundItemAppeared(_)
+            | Self::GroundItemDisappeared(_)
+            | Self::PickupFailed(_)
             | Self::PlayerVisible(_)
             | Self::PlayerInspected(_)
             | Self::PlayerOnline(_)
@@ -796,33 +820,53 @@ async fn match_event(
     baseline: u32,
     condition: &Condition,
     character_name: Option<&str>,
+    mut ground: Option<ground::Watch<'_>>,
 ) -> Result<(EventObservation, Outcome), ApiError> {
     loop {
-        let (event, observed_at) = match next_update(&mut events, identity, baseline).await? {
-            PublishedEvent::State {
-                event,
-                observed_at_utc,
-                ..
-            } => (event, observed_at_utc),
-            PublishedEvent::Snapshot {
-                previous, current, ..
-            } if current.lifecycle == ClientLifecycle::InGame => {
-                let Some(outcome) = bulletin::snapshot(
-                    condition,
-                    previous.active_bulletin.as_ref(),
-                    current.active_bulletin.as_ref(),
-                ) else {
-                    continue;
-                };
-                return Ok((
-                    EventObservation::from_snapshot(identity.pid, identity, &current),
-                    outcome,
-                ));
-            }
-            _ => continue,
-        };
+        let (event, observed_at, pickup_feedback) =
+            match next_update(&mut events, identity, baseline).await? {
+                PublishedEvent::State {
+                    event,
+                    observed_at_utc,
+                    pickup_feedback,
+                    ..
+                } => (event, observed_at_utc, pickup_feedback),
+                PublishedEvent::Snapshot {
+                    previous, current, ..
+                } if current.lifecycle == ClientLifecycle::InGame => {
+                    let matched = match &mut ground {
+                        Some(watch) => watch.snapshot(&previous, &current),
+                        None => bulletin::snapshot(
+                            condition,
+                            previous.active_bulletin.as_ref(),
+                            current.active_bulletin.as_ref(),
+                        ),
+                    };
+                    let Some(outcome) = matched else {
+                        continue;
+                    };
+                    return Ok((
+                        EventObservation::from_snapshot(identity.pid, identity, &current),
+                        outcome,
+                    ));
+                }
+                _ => continue,
+            };
         let observation = EventObservation::new(identity.pid, identity, &event);
         let outcome = match (condition, event.update) {
+            (Condition::PickupFailed(filter), StateUpdate::Message(_)) => {
+                let Some(outcome) = pickup_feedback.and_then(|feedback| filter.check(*feedback))
+                else {
+                    continue;
+                };
+                outcome
+            }
+            (_, StateUpdate::Object(update)) => {
+                let Some(outcome) = ground.as_mut().and_then(|watch| watch.event(&update)) else {
+                    continue;
+                };
+                outcome
+            }
             (_, StateUpdate::Bulletin(update)) => {
                 let Some(outcome) = bulletin::event(condition, &update) else {
                     continue;
@@ -941,7 +985,11 @@ async fn observe(
         }
         if matches!(
             condition,
-            Condition::Arrived { .. } | Condition::ObjectInRange { .. }
+            Condition::Arrived { .. }
+                | Condition::ObjectInRange { .. }
+                | Condition::GroundItemAppeared(_)
+                | Condition::GroundItemDisappeared(_)
+                | Condition::PickupFailed(_)
         ) && let Some(id) = map_id(current)
             && Some(id) != starting_map
         {
@@ -988,6 +1036,9 @@ pub(super) async fn run(
     let events = matches!(
         args.condition,
         Condition::WalkingStopped { .. }
+            | Condition::GroundItemAppeared(_)
+            | Condition::GroundItemDisappeared(_)
+            | Condition::PickupFailed(_)
             | Condition::BulletinOpened {}
             | Condition::BulletinChanged(_)
             | Condition::BulletinClosed {}
@@ -1039,6 +1090,9 @@ pub(super) async fn run(
     } else {
         None
     };
+    let ground = initial
+        .as_deref()
+        .and_then(|s| ground::Watch::new(&args.condition, s));
     let event = async {
         match (events, baseline) {
             (Some(events), Some(sequence)) => {
@@ -1048,6 +1102,7 @@ pub(super) async fn run(
                     sequence,
                     &args.condition,
                     character_name.as_deref(),
+                    ground,
                 )
                 .await
             }

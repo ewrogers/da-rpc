@@ -1,5 +1,6 @@
 //! Inventory selection and observed changes to worn equipment.
 
+use crate::commands::interaction::{ObjectTarget, transfer::Asset};
 use darpc_model::{EquipmentItem, EquipmentSlot, InventoryItem};
 use rmcp::schemars;
 use serde::Deserialize;
@@ -21,6 +22,22 @@ pub(super) enum ItemSelector {
 }
 
 impl ItemSelector {
+    pub(super) fn parts(&self) -> (Option<u8>, Option<&str>) {
+        match self {
+            Self::Slot { slot } => (Some(*slot), None),
+            Self::Name { name } => (None, Some(name)),
+        }
+    }
+
+    pub(super) fn transfer(&self, quantity: u32) -> Asset<'_> {
+        let (slot, name) = self.parts();
+        Asset::Item {
+            slot,
+            name,
+            quantity,
+        }
+    }
+
     pub(super) fn quantity(&self, inventory: &[InventoryItem]) -> Option<u64> {
         match self {
             Self::Slot { slot } => Some(
@@ -41,6 +58,62 @@ impl ItemSelector {
             }
         }
     }
+}
+
+const fn one() -> u32 {
+    1
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[schemars(extend("unevaluatedProperties" = false))]
+pub(super) struct DropItem {
+    pub(super) client: String,
+    #[serde(flatten)]
+    pub(super) item: ItemSelector,
+    /// Quantity from one stack. Use a slot for duplicate names.
+    #[serde(default = "one")]
+    #[schemars(range(min = 1))]
+    pub(super) quantity: u32,
+    #[schemars(range(min = 0))]
+    pub(super) x: i32,
+    #[schemars(range(min = 0))]
+    pub(super) y: i32,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[schemars(extend("unevaluatedProperties" = false))]
+pub(super) struct GiveItem {
+    pub(super) client: String,
+    #[serde(flatten)]
+    pub(super) item: ItemSelector,
+    /// Quantity from one stack. Player offers are limited to 255.
+    #[serde(default = "one")]
+    #[schemars(range(min = 1))]
+    pub(super) quantity: u32,
+    /// Visible player, monster or NPC by object ID or unique name.
+    pub(super) target: ObjectTarget,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DropGold {
+    pub(super) client: String,
+    #[schemars(range(min = 1))]
+    pub(super) amount: u32,
+    #[schemars(range(min = 0))]
+    pub(super) x: i32,
+    #[schemars(range(min = 0))]
+    pub(super) y: i32,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GiveGold {
+    pub(super) client: String,
+    #[schemars(range(min = 1))]
+    pub(super) amount: u32,
+    /// Visible player, monster or NPC by object ID or unique name.
+    pub(super) target: ObjectTarget,
 }
 
 pub(super) fn changed_slot(

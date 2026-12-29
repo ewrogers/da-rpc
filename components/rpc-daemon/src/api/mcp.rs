@@ -20,7 +20,8 @@ use crate::commands::{
 };
 use bulletin::{CloseBulletin, GetBulletin, NavigateBulletin, OpenBulletin};
 use feedback::{GetMessages, LookAt};
-use inventory::ItemSelector;
+use interaction::transfer::{self, Asset, Target};
+use inventory::{DropGold, DropItem, GiveGold, GiveItem, ItemSelector};
 use navigation::{FaceObject, SelectFieldMap, WalkToObject};
 use nearby::NearbyQuery;
 use rmcp::{
@@ -448,10 +449,7 @@ impl Server {
     /// Use, consume or equip an item by slot or first matching name. Prefer slot for duplicates.
     #[tool(annotations(read_only_hint = false))]
     async fn use_item(&self, Parameters(arg): Parameters<UseItem>) -> ToolResult {
-        let (slot, name) = match &arg.item {
-            ItemSelector::Slot { slot } => (Some(*slot), None),
-            ItemSelector::Name { name } => (None, Some(name.as_str())),
-        };
+        let (slot, name) = arg.item.parts();
         command(interaction::activate_item(&self.state, &arg.client, slot, name).await)
     }
 
@@ -466,6 +464,72 @@ impl Server {
     async fn pickup_item(&self, Parameters(arg): Parameters<TileTarget>) -> ToolResult {
         let position = Destination { x: arg.x, y: arg.y };
         command(interaction::pick_up(&self.state, &arg.client, position).await)
+    }
+
+    /// Drop an item at a zero-based map tile. Others can pick it up. Check item_quantity afterward.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn drop_item(&self, Parameters(arg): Parameters<DropItem>) -> ToolResult {
+        let target = Target::Tile(Destination { x: arg.x, y: arg.y });
+        command(
+            transfer::submit(
+                &self.state,
+                &arg.client,
+                arg.item.transfer(arg.quantity),
+                target,
+            )
+            .await,
+        )
+    }
+
+    /// Drop gold at a zero-based map tile. Others can pick it up. Check gold_changed afterward.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn drop_gold(&self, Parameters(arg): Parameters<DropGold>) -> ToolResult {
+        let target = Target::Tile(Destination { x: arg.x, y: arg.y });
+        command(transfer::submit(&self.state, &arg.client, Asset::Gold(arg.amount), target).await)
+    }
+
+    /// Give an item to a visible target. A player offer starts an exchange and never accepts it.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn give_item(&self, Parameters(arg): Parameters<GiveItem>) -> ToolResult {
+        command(
+            transfer::submit(
+                &self.state,
+                &arg.client,
+                arg.item.transfer(arg.quantity),
+                Target::Object(&arg.target),
+            )
+            .await,
+        )
+    }
+
+    /// Give gold to a visible target. A player offer starts an exchange and never accepts it.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn give_gold(&self, Parameters(arg): Parameters<GiveGold>) -> ToolResult {
+        command(
+            transfer::submit(
+                &self.state,
+                &arg.client,
+                Asset::Gold(arg.amount),
+                Target::Object(&arg.target),
+            )
+            .await,
+        )
     }
 
     /// Read the current skillbook.

@@ -3,6 +3,8 @@ use darpc_model::{EquipmentSlot, InventoryItem};
 use darpc_protocol::{GoldTransfer, ItemSlot, ItemTransfer, TilePosition, TransferTarget};
 use rmcp::schemars;
 
+pub(crate) mod transfer;
+
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UseItemOptions {
@@ -87,11 +89,12 @@ impl EmoteOptions {
     }
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema)]
 #[serde(untagged)]
-enum ObjectTarget {
-    Name(String),
-    Id(u32),
+#[schemars(inline)]
+pub(crate) enum ObjectTarget {
+    Name(#[schemars(length(min = 1))] String),
+    Id(#[schemars(range(min = 1))] u32),
 }
 
 #[derive(

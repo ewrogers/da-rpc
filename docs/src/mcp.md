@@ -55,6 +55,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | `get_character` | [Status](status.md), map, position and route |
 | `get_inventory`, `get_equipment` | [Inventory](inventory.md) or [equipment](equipment.md) |
 | [`use_item`, `unequip`, `pickup_item`](#use-and-pick-up-items) | Use or equip an inventory item, remove gear, or pick up an item at a tile |
+| [`drop_item`, `drop_gold`](#drop-or-give-items-and-gold) | Drop one stack quantity or a gold amount at an explicit tile |
+| [`give_item`, `give_gold`](#drop-or-give-items-and-gold) | Give an item or gold to a visible player, monster or NPC |
 | `get_skills`, `get_spells`, `get_active_effects` | [Skills](skills.md), [spells](spells.md) or [effects](effects.md) |
 | [`use_skill`, `cast_spell`](#use-skills-and-cast-spells) | Activate a learned ability by name or slot |
 | [`get_messages`](#read-game-messages) | Recent system feedback or selected chat channels |
@@ -563,6 +565,61 @@ answering the NPC. For example, if you sold your last Rum and started with
 Check the signed `delta` against the expected price. Another action can also
 change your balance.
 
+## Drop or give items and gold
+
+Check the item, amount and destination before submitting a transfer. Other
+players can pick up drops. Giving to a monster or NPC can consume the item
+or gold immediately. Giving to a player makes the first offer in a
+[player exchange](#trade-with-a-player). Check `exchange_opened` and review
+both offers separately before accepting.
+
+| Tool | Example arguments |
+| --- | --- |
+| `drop_item` | `{"client":"42","slot":5,"quantity":2,"x":11,"y":22}` |
+| `drop_gold` | `{"client":"42","amount":1,"x":11,"y":22}` |
+| `give_item` | `{"client":"42","name":"Rum","target":"Innkeeper"}` |
+| `give_gold` | `{"client":"42","amount":5,"target":1843}` |
+
+Drop coordinates are zero-based tiles on the current map. For a give, use a
+positive object ID from `get_nearby_objects` or a unique visible name.
+Players must have a known name. You cannot target yourself or a ground item.
+Both item tools accept either a one-based inventory `slot` or a unique
+item `name`. Names match in full ignoring ASCII case. Resolve duplicate
+names with a slot or object ID. The optional `quantity` defaults to 1 and
+must fit one stack. Player offers allow at most 255 items. Gold requires a
+positive `amount` within the observed balance.
+
+The daemon checks the selected character, map, inventory item or available
+gold, and recipient again using a fresh snapshot. Finish any open exchange
+first. An executed command confirms local submission. Verify the result with
+`item_quantity`, `gold_changed` or `exchange_completed` before retrying.
+
+### Watch a ground item
+
+Start these waits before the corresponding action. In this example, record
+the new object's ID after a drop, then use it to watch for removal before
+calling `pickup_item`. Replace `812` with the returned `object_id`.
+
+| Wait | Example arguments |
+| --- | --- |
+| New item on a tile | `{"client":"42","condition":"ground_item_appeared","x":11,"y":22}` |
+| That item leaves view | `{"client":"42","condition":"ground_item_disappeared","object_id":812}` |
+| Pickup hits a carry limit | `{"client":"42","condition":"pickup_failed","x":11,"y":22,"name":"Rum"}` |
+
+Ground items have no observed name. Filter by `object_id`, `sprite`,
+`dye_color` and optionally both `x` and `y`. All supplied filters must match
+one item. The result includes those fields and `z_index`. Redrawing or moving
+an existing ID does not count as a new item. A disappearance can also mean
+another player took it or the item left your view. Check your inventory or
+gold to confirm you collected it.
+
+`pickup_failed` uses the [pickup feedback](inventory.md) associated with a
+single pending attempt within five seconds. It accepts an optional exact
+item `name` ignoring ASCII case, and an optional tile. It returns `reason`
+(`carry_limit`), `item_name`, `limit`, `destination_slot`, `x` and `y`.
+An empty tile or ambiguous feedback can leave this wait pending until
+timeout. All three waits stop with `map_changed` if the map ID changes.
+
 ## Browse boards and mail
 
 `open_bulletin` with only `client` requests the server's section list,
@@ -710,6 +767,9 @@ already have advanced.
 | `exchange_cancelled` | The next cancelled exchange. Includes the server `message`. |
 | `map_changed` | A known starting map ID changes. Returns `previous_map_id` and `map_id`. |
 | `inventory_changed` | The contents of two successive available inventory observations differ. Each batched update is compared as a whole. |
+| `ground_item_appeared` | A [new ground item](#watch-a-ground-item) enters view. An explicit `object_id` can also match an item already visible. |
+| `ground_item_disappeared` | A matching ground item leaves a known view after the wait begins. Returns its last observed details. |
+| `pickup_failed` | Next correlated carry-limit rejection. Optionally filter by item `name` or the attempted tile. |
 | `item_quantity` | Supply `quantity` and either `name` or `slot` as for `use_item`. Matches the exact total across all matching stacks by name, or the quantity in one slot. Returns `quantity`. Zero matches absence or an empty slot. |
 | `gold_changed` | Returns `previous_gold`, `gold` and signed `delta`. Supply an optional pre-action balance in `from` for an immediate comparison. Otherwise waits for a balance change after the call starts. |
 | `equipment_changed` | Returns the first equipment `slot` where an item was added, removed, or changed. Supply `slot` to watch one slot. Compares name, sprite and dye color. Durability changes and outgoing requests alone do not match. |
@@ -880,6 +940,15 @@ equipment on a character with inventory space, read `get_equipment`, start
 a slot-specific wait, and remove a piece of gear you can equip again. Verify
 that the slot clears and the item appears in inventory. Use its new inventory
 slot to equip it again and confirm the original gear is back.
+
+To test drops on a client you control, use an empty tile at your feet
+and an amount you can afford to lose. Record the initial balance, start
+`ground_item_appeared` for the tile, and drop one gold. Confirm a
+`gold_changed` delta of -1. Check the tile is still clear of other items,
+start `ground_item_disappeared` for the observed ID, and pick up from the
+tile. Verify the original balance. To test a give with two clients you
+control, offer one gold, verify the partner and amount, and cancel the
+exchange. Check both balances afterward.
 
 On an interactive Windows desktop, run the synthetic capture test before
 using a live game. It opens white test windows and checks three captures on

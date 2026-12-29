@@ -18,6 +18,7 @@ mod navigation;
 mod nearby;
 mod observations;
 mod social;
+mod transfers;
 
 fn enabled(state: ApiState) -> Router {
     router_with_shutdown(state, Shutdown::new(), true)
@@ -209,6 +210,24 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], false);
     }
+    for name in ["drop_item", "drop_gold", "give_item", "give_gold"] {
+        let tool = find(name);
+        assert_eq!(tool["annotations"]["readOnlyHint"], false);
+        assert_eq!(tool["annotations"]["destructiveHint"], true);
+        assert_eq!(tool["annotations"]["idempotentHint"], false);
+        let args = &tool["inputSchema"]["properties"];
+        if name.starts_with("drop") {
+            assert_eq!(args["x"]["minimum"], 0);
+            assert_eq!(args["y"]["minimum"], 0);
+        } else {
+            assert!(args["target"]["anyOf"].is_array());
+        }
+        if name.ends_with("item") {
+            assert_eq!(args["quantity"]["default"], 1);
+        } else {
+            assert_eq!(args["amount"]["minimum"], 1);
+        }
+    }
     let respond = &find("respond_dialog")["inputSchema"];
     assert_eq!(respond["oneOf"].as_array().unwrap().len(), 5);
     let select = respond["oneOf"]
@@ -236,7 +255,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 48);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 51);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -268,6 +287,19 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     assert!(condition("walking_stopped")["properties"]["command_id"].is_object());
     assert!(condition("object_disappeared")["properties"]["object_id"].is_object());
+    for name in [
+        "ground_item_appeared",
+        "ground_item_disappeared",
+        "pickup_failed",
+    ] {
+        let filter = condition(name);
+        assert_eq!(filter["dependentRequired"], json!({"x":["y"], "y":["x"]}));
+        if name != "pickup_failed" {
+            for key in ["object_id", "sprite", "dye_color"] {
+                assert!(filter["properties"][key].is_object());
+            }
+        }
+    }
     assert!(condition("field_map_opened").is_object());
     let open = &find("open_bulletin")["inputSchema"];
     assert_eq!(open["dependentRequired"], json!({"x":["y"],"y":["x"]}));

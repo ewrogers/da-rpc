@@ -50,7 +50,7 @@ use feedback::*;
 pub(crate) use feedback::{SpellFeedback, SpellFeedbackTrackers};
 pub(crate) use look::LookResult;
 use pickup_feedback::*;
-pub(crate) use pickup_feedback::{PickupFeedback, PickupFeedbackTrackers};
+pub(crate) use pickup_feedback::{ItemPickupFailureReason, PickupFeedback, PickupFeedbackTrackers};
 pub(crate) use state::*;
 
 pub(crate) const EVENT_CHANNEL_CAPACITY: usize = 4_096;

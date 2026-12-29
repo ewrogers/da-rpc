@@ -50,6 +50,7 @@ $artifacts = @(
     @{ Name = "darpc.dll"; Source = (Join-Path $x86TargetPath "darpc.dll"); Machine = 0x014c },
     @{ Name = "loader.exe"; Source = (Join-Path $x86TargetPath "loader.exe"); Machine = 0x014c },
     @{ Name = "darpc.exe"; Source = (Join-Path $x64TargetPath "darpc.exe"); Machine = 0x8664 },
+    @{ Name = "darpc-tray.exe"; Source = (Join-Path $x64TargetPath "darpc-tray.exe"); Machine = 0x8664 },
     @{ Name = "darpcd.exe"; Source = (Join-Path $x64TargetPath "darpcd.exe"); Machine = 0x8664 }
 )
 

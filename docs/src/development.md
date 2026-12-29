@@ -19,6 +19,7 @@ boundaries:
 | `rpc-client` | Direct single-client binary protocol command-line interface. |
 | `rpc-dll` | Injected client component. |
 | `loader` | Client launcher and injector. |
+| `rpc-tray` | Native Windows launcher and local MCP status window. |
 | `rpc-daemon` | Client aggregator and web API daemon. |
 
 The project supports one exact game-client build at a time. `darpc-game-client`
@@ -33,6 +34,7 @@ The runtime targets are:
 | `darpc.dll` | `i686-pc-windows-msvc` |
 | `loader.exe` | `i686-pc-windows-msvc` |
 | `darpc.exe` | `x86_64-pc-windows-msvc` |
+| `darpc-tray.exe` | `x86_64-pc-windows-msvc` |
 | `darpcd.exe` | `x86_64-pc-windows-msvc` |
 
 The shared crates can be checked independently of the Windows components:
@@ -54,7 +56,7 @@ rustup toolchain install 1.100.1-x86_64-pc-windows-msvc `
     --force-non-host
 rustup +1.100.1-x86_64-pc-windows-msvc target add i686-pc-windows-msvc
 
-cargo +1.100.1-x86_64-pc-windows-msvc build -p rpc-daemon -p rpc-client
+cargo +1.100.1-x86_64-pc-windows-msvc build -p rpc-daemon -p rpc-client -p rpc-tray
 cargo +1.100.1-x86_64-pc-windows-msvc build `
     -p loader -p rpc-dll -p injection-target `
     --target i686-pc-windows-msvc
@@ -114,7 +116,7 @@ runtime architectures:
 ```powershell
 cargo build -p loader -p rpc-dll -p injection-target `
     --target i686-pc-windows-msvc
-cargo build -p rpc-client -p rpc-daemon `
+cargo build -p rpc-client -p rpc-daemon -p rpc-tray `
     --target x86_64-pc-windows-msvc
 
 & .\tools\test-daemon.ps1 `
@@ -138,7 +140,7 @@ integration job must pass before the release job builds and publishes the
 runtime artifacts. The versioned archive contains:
 
 - `darpc.dll` and `loader.exe` for `i686-pc-windows-msvc`
-- `darpc.exe` and `darpcd.exe` for `x86_64-pc-windows-msvc`
+- `darpc.exe`, `darpc-tray.exe` and `darpcd.exe` for `x86_64-pc-windows-msvc`
 - `openapi.json`, exported from the packaged `darpcd.exe` and validated as the
   daRPC OpenAPI 3.1 document
 - the README, license, and per-file SHA-256 checksums

@@ -29,6 +29,14 @@ The daemon publishes an OpenAPI 3.1 document and hosts a vendored Swagger UI at
 `http://127.0.0.1:2626/docs`. The documentation UI works without an internet
 connection and can execute requests against the local daemon.
 
+## Launch from the Windows tray
+
+In builds from this checkout, open [`darpc-tray.exe`](docs/src/tray.md),
+browse to `Darkages.exe` and select **Launch Client**. This starts a local
+server with MCP enabled and skips the intro by default. Use **Copy MCP URL**
+to connect a trusted MCP app in Windows. Any local program that can reach
+the server can use its tools. Closing the window keeps the tray running.
+
 ## Goals
 
 - Expose useful client state and actions through small, typed interfaces.
@@ -44,6 +52,7 @@ connection and can execute requests against the local daemon.
 | `darpc.dll` | 32-bit x86 | Runs inside the supported client, owns local state, and exposes a PID-specific named pipe. |
 | [`loader.exe`](https://ewrogers.github.io/da-rpc/loader.html) | 32-bit x86 | Inspects, attaches to, detaches from, or launches a supported client. |
 | [`darpc.exe`](https://ewrogers.github.io/da-rpc/cli.html) | 64-bit x86-64 | Sends one direct command to one injected client. |
+| [`darpc-tray.exe`](docs/src/tray.md) | 64-bit x86-64 | Manages the local server and game launch settings. |
 | [`darpcd.exe`](https://ewrogers.github.io/da-rpc/rpcd.html) | 64-bit x86-64 | Discovers clients and serves aggregate REST, events, OpenAPI, and Swagger UI. |
 
 The [executable components
@@ -94,7 +103,7 @@ and serves on the local loopback interface by default. Use `loader.exe` when
 you want explicit process lifecycle control, or `darpc.exe` for one-off
 terminal and script commands.
 
-The release directory contains:
+The published v1.0.0 directory contains:
 
 - `darpc.dll`, `loader.exe`, `darpc.exe`, and `darpcd.exe`
 - `openapi.json`, the static OpenAPI 3.1 document for code generation and tools
@@ -120,7 +129,7 @@ Build the 32-bit injected components and 64-bit tools:
 
 ```powershell
 cargo build -p loader -p rpc-dll --target i686-pc-windows-msvc --release
-cargo build -p rpc-client -p rpc-daemon --target x86_64-pc-windows-msvc --release
+cargo build -p rpc-client -p rpc-daemon -p rpc-tray --target x86_64-pc-windows-msvc --release
 ```
 
 See the [development
@@ -196,9 +205,9 @@ Detailed references:
 ## Version support
 
 v1.0.0 is the project's first release and establishes the complete current
-feature set as the starting point. All four runtime components ship together
-and use binary protocol 1.0. Keep the DLL, loader, direct client, and daemon
-from the same release. See the [changelog](CHANGELOG.md) for release notes.
+feature set as the starting point. Keep the DLL, loader, direct client, and
+daemon from the same release. The DLL and controllers use binary protocol 1.0.
+Build the optional Windows tray alongside the matching daemon. See the [changelog](CHANGELOG.md) for release notes.
 
 Version-specific memory layouts and hooks are deliberate safety boundaries.
 daRPC refuses unsupported executables instead of guessing. See [runtime hooks

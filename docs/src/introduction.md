@@ -36,6 +36,9 @@ A packet analyzer can still run alongside daRPC when both views are useful.
 
 ## Ways to use daRPC
 
+Open the [Windows tray app](tray.md) to set paths, launch the game and
+connect a local MCP app without a command prompt.
+
 `loader.exe` launches a client or attaches and detaches the DLL.
 
 `darpc.exe` talks directly to one injected client. It is useful for quick
@@ -59,7 +62,7 @@ Choose the path that matches what you are building:
 | Read client state or submit actions | [Web API](web-api.md) |
 | React to changes as they happen | [Live events](events.md) |
 | Understand character and world fields | [Game data](state.md) |
-| Compare the three command-line programs | [Executable components](executables.md) |
+| Compare the Windows programs | [Executable components](executables.md) |
 | Work directly with one DLL without the daemon | [`darpc.exe`](cli.md) |
 | Launch, attach, or automatically load clients | [`darpcd.exe`](rpcd.md) and [`loader.exe`](loader.md) |
 | Learn how the pieces fit together | [How it works](architecture.md) |

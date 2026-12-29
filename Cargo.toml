@@ -5,6 +5,7 @@ members = [
     "components/loader",
     "components/rpc-dll",
     "components/rpc-daemon",
+    "components/rpc-tray",
     "crates/game-client",
     "crates/hook",
     "crates/model",
@@ -31,6 +32,7 @@ darpc-protocol = { path = "crates/protocol" }
 darpc-win32 = { path = "crates/win32" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sha2 = { version = "0.11", default-features = false }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }

@@ -1,0 +1,25 @@
+[package]
+name = "rpc-tray"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "darpc-tray"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ureq = { version = "3.6", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+nwg = { package = "native-windows-gui", version = "1.0.13", default-features = false, features = [
+    "clipboard", "cursor", "file-dialog", "image-decoder", "menu", "notice", "tray-notification",
+] }
+
+[lints]
+workspace = true

@@ -19,7 +19,7 @@ darpc-game-client.workspace = true
 darpc-model.workspace = true
 darpc-protocol.workspace = true
 rmcp = { version = "3.17.1", default-features = false, features = ["macros", "transport-streamable-http-server"] }
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true

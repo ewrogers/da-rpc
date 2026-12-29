@@ -75,6 +75,7 @@ jobs:
           -p darpc-protocol
           -p rpc-client
           -p rpc-daemon
+          -p rpc-tray
           --all-targets
           -- -D warnings
 
@@ -96,6 +97,7 @@ jobs:
           -p darpc-protocol
           -p rpc-client
           -p rpc-daemon
+          -p rpc-tray
 
       - name: Build x86 integration artifacts
         run: >
@@ -115,7 +117,7 @@ jobs:
           --release
 
       - name: Build x64 integration artifacts
-        run: cargo build -p rpc-client -p rpc-daemon
+        run: cargo build -p rpc-client -p rpc-daemon -p rpc-tray
 
       - name: Run loader integration checks
         shell: pwsh
@@ -188,6 +190,7 @@ jobs:
           cargo build
           -p rpc-client
           -p rpc-daemon
+          -p rpc-tray
           --target x86_64-pc-windows-msvc
           --release
 

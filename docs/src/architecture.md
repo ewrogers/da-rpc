@@ -5,14 +5,15 @@ how daRPC works without reading protocol fields, memory layouts, or x86 code.
 Application authors can use the [Web API](web-api.md) and
 [Live events](events.md) without depending on these internal boundaries.
 
-daRPC is split into four programs so the game-specific work stays close to the
-client while tools can use ordinary command-line and web interfaces.
+The five runtime components keep game-specific work close to the client.
+Tools can use the tray, command line or web interfaces.
 
 | Component | What it does |
 | --- | --- |
 | `darpc.dll` | Lives inside one game client, tracks its state, observes events, and runs native actions. |
 | `loader.exe` | Launches a supported client or attaches and detaches the DLL. |
 | `darpc.exe` | Talks directly to one DLL and prints human-readable text or JSON. |
+| [`darpc-tray.exe`](tray.md) | Launches clients through the daemon and monitors MCP over loopback. |
 | `darpcd.exe` | Discovers several clients and exposes REST, SSE, OpenAPI, Swagger UI, and optional MCP tools. |
 
 ```text
@@ -26,7 +27,13 @@ Darkages.exe <-> darpc.dll <-> named pipe <-> darpcd.exe <-> REST / SSE / MCP
 ```
 
 The DLL and loader are 32-bit because the Dark Ages client is 32-bit. The
-direct CLI and daemon are ordinary 64-bit Windows programs.
+direct CLI, tray and daemon are 64-bit Windows programs.
+
+The tray runs its HTTP requests and managed child process on a worker thread.
+It checks MCP with `list_clients` and sends launch requests through the existing
+REST route. Only the tray that started a daemon owns its standard input pipe.
+Closing that pipe requests shutdown. A separately started server has its own
+lifetime.
 
 ## One DLL per client
 

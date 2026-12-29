@@ -8,6 +8,7 @@
   - [Model Context Protocol](mcp.md)
   - [Raw packets](raw.md)
 - [Executable components](executables.md)
+  - [Windows tray and client launcher](tray.md)
   - [`loader.exe` command-line interface](loader.md)
   - [`darpc.exe` command-line interface](cli.md)
   - [`darpcd.exe` command-line interface](rpcd.md)

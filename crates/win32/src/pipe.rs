@@ -1,3 +1,5 @@
+pub mod scene;
+
 use darpc_protocol::{
     FRAME_HEADER_LEN, Frame, MAX_FRAME_LEN, decode_frame, decode_header, encode_frame,
 };
@@ -94,11 +96,15 @@ pub struct PipeServer {
 
 impl PipeServer {
     pub fn bind(pid: u32, stop: StopEvent) -> io::Result<Self> {
-        let name = wide(&pipe_name(pid));
+        let size = u32::try_from(MAX_FRAME_LEN)
+            .map_err(|_| io::Error::other("maximum frame length does not fit u32"))?;
+        Self::bind_named(&pipe_name(pid), stop, size)
+    }
+
+    fn bind_named(name: &str, stop: StopEvent, buffer_size: u32) -> io::Result<Self> {
+        let name = wide(name);
         let mut security = PipeSecurity::new()?;
         let attributes = security.attributes();
-        let buffer_size = u32::try_from(MAX_FRAME_LEN)
-            .map_err(|_| io::Error::other("maximum frame length does not fit u32"))?;
 
         // SAFETY: The name and security descriptor remain alive for the call.
         // All flags and sizes satisfy the CreateNamedPipeW contract.
@@ -171,7 +177,11 @@ pub struct PipeClient {
 
 impl PipeClient {
     pub fn connect(pid: u32) -> io::Result<Self> {
-        let name = wide(&pipe_name(pid));
+        Self::connect_named(&pipe_name(pid))
+    }
+
+    fn connect_named(name: &str) -> io::Result<Self> {
+        let name = wide(name);
 
         // SAFETY: The generated pipe name remains alive for the call. The
         // remaining pointer and handle arguments are documented null values.

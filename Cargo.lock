@@ -1074,6 +1074,7 @@ dependencies = [
  "darpc-model",
  "darpc-protocol",
  "darpc-win32",
+ "windows",
  "windows-sys 0.101.0",
 ]
 

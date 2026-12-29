@@ -58,6 +58,20 @@ struct Client {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct CaptureFrame {
+    /// PID as a string, or a unique connected in-game character name.
+    client: String,
+    /// Include the software cursor when visible. Set false for a clean scene (requires the updated DLL).
+    #[serde(default = "include_cursor_by_default")]
+    include_cursor: bool,
+}
+
+const fn include_cursor_by_default() -> bool {
+    true
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Turn {
     /// PID as a string or character name.
     client: String,
@@ -137,8 +151,12 @@ impl Server {
     /// Capture the selected game window as a 640x480 PNG. May include chat or login data.
     /// Use a tracked PID before connecting. The window must be visible and not minimized.
     #[tool(annotations(read_only_hint = true))]
-    async fn capture_frame(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
-        match self.captures.capture(&self.state, &arg.client).await {
+    async fn capture_frame(&self, Parameters(arg): Parameters<CaptureFrame>) -> ToolResult {
+        match self
+            .captures
+            .capture(&self.state, &arg.client, arg.include_cursor)
+            .await
+        {
             Ok(frame) => Ok(frame),
             Err(error) => output(error.body, true),
         }

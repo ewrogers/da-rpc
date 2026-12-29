@@ -141,6 +141,18 @@ fn serve_connection(server: &PipeServer, hello: &Hello, log: &mut LogFile) -> io
             "client did not complete the Hello handshake",
         ));
     }
+    // The optional scene worker never shares the command stream. Drop joins
+    // it before this controller disconnects or the DLL can be unloaded.
+    let _scene = if hello.executable_fingerprint == darpc_game_client::EXECUTABLE_SHA256 {
+        darpc_win32::pipe::scene::Server::start(
+            server,
+            hello.dll_instance_id,
+            crate::scene::request,
+        )
+        .ok()
+    } else {
+        None
+    };
     loop {
         let message = receive(server, &mut handshake, &mut incoming_sequence)?;
         let response = match message {

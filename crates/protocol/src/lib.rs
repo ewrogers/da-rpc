@@ -15,6 +15,7 @@ mod legend;
 mod message;
 mod message_dialog;
 mod player;
+pub mod scene;
 mod session;
 mod snapshot;
 

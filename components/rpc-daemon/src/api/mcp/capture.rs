@@ -1,13 +1,14 @@
-//! On-demand window capture. Only owned pixel data crosses the graphics boundary.
+//! On-demand window and scene capture. Only owned pixel data crosses the graphics boundary.
 #[cfg(windows)]
 mod platform;
 #[cfg(test)]
 mod tests;
 
 use super::{ApiError, ApiState};
-use crate::api::resolve_client;
+use crate::{api::resolve_client, registry::ClientSnapshotStatus};
 use axum::http::StatusCode;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use darpc_protocol::scene::{HEIGHT, WIDTH};
 use rmcp::model::{CallToolResult, ContentBlock};
 use std::{
     collections::BTreeSet,
@@ -16,8 +17,6 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-const WIDTH: usize = 640;
-const HEIGHT: usize = 480;
 const DEADLINE: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Default)]
@@ -46,17 +45,36 @@ impl Captures {
         &self,
         state: &ApiState,
         selector: &str,
+        include_cursor: bool,
     ) -> Result<CallToolResult, ApiError> {
         let (pid, identity) = {
             let registry = state.snapshot();
             let client = resolve_client(&registry, selector)?;
+            if !include_cursor
+                && (client.status != ClientSnapshotStatus::Connected || client.identity.is_none())
+            {
+                return Err(ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "capture_requires_dll",
+                    "Cursor-free capture requires a connected daRPC DLL with scene support",
+                    Some(client.pid),
+                ));
+            }
             (client.pid, client.identity)
         };
         let frame = self
             .run(pid, DEADLINE, move || {
                 #[cfg(windows)]
                 {
-                    let rgb = platform::read(pid, identity.map(|id| id.process_creation_time))?;
+                    let rgb = if include_cursor {
+                        platform::read(pid, identity.map(|id| id.process_creation_time))?
+                    } else {
+                        let id = identity.ok_or("Missing client identity")?;
+                        darpc_win32::pipe::scene::capture(pid, id.dll_instance_id)
+                            .map_err(|_| "Scene capture unavailable. Check the DLL version and client activity")?
+                            .ok_or("No independent, readable scene was available on the client tick")?
+                            .into_rgb()
+                    };
                     encode(pid, &rgb)
                 }
                 #[cfg(not(windows))]
@@ -65,7 +83,9 @@ impl Captures {
             .await?;
         let current = state.snapshot();
         let client = resolve_client(&current, selector)?;
-        if (client.pid, client.identity) != (pid, identity) {
+        if (client.pid, client.identity) != (pid, identity)
+            || (!include_cursor && client.status != ClientSnapshotStatus::Connected)
+        {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "client_changed",

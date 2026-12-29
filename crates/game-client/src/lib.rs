@@ -3,6 +3,7 @@
 mod cursor;
 mod ground_items;
 mod runtime;
+pub mod scene;
 mod state;
 
 pub use cursor::FIX_CURSOR_PATCHES;

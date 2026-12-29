@@ -83,6 +83,9 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         find("capture_frame")["inputSchema"]["required"],
         json!(["client"])
     );
+    let cursor = &find("capture_frame")["inputSchema"]["properties"]["include_cursor"];
+    assert_eq!(cursor["type"], "boolean");
+    assert_eq!(cursor["default"], true);
     assert_eq!(find("get_character")["annotations"]["readOnlyHint"], true);
     assert_eq!(find("walk_to")["annotations"]["readOnlyHint"], false);
     assert_eq!(
@@ -113,6 +116,80 @@ async fn capture_only_accepts_tracked_client_selectors() {
     )
     .await;
     assert!(reply["error"].is_object() || reply["result"]["isError"] == true);
+}
+
+#[tokio::test]
+async fn cursor_free_requires_a_connection_and_does_not_fall_back_to_window_capture() {
+    let (state, _receiver) = state_with_status(ConnectionEvent::NotLoaded { pid: 42 });
+    let app = enabled(state);
+    let result = call(
+        &app,
+        "capture_frame",
+        json!({"client":"42", "include_cursor":false}),
+    )
+    .await;
+    assert_eq!(result["isError"], true);
+    assert_eq!(
+        result["structuredContent"]["error"]["code"],
+        "capture_requires_dll"
+    );
+    let reply = rpc(
+        &app,
+        "tools/call",
+        json!({
+            "name": "capture_frame", "arguments": {"client":"42", "include_cursor":"false"}
+        }),
+    )
+    .await;
+    assert!(reply["error"].is_object() || reply["result"]["isError"] == true);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn cursor_free_scene_pipe_to_mcp_png() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use darpc_protocol::scene::{self, Format, Scene};
+    use darpc_win32::pipe::{PipeClient, PipeServer, StopEvent, scene::Server};
+    let pid = std::process::id();
+    let hello = Hello {
+        process_id: pid,
+        ..hello()
+    };
+    let (state, _receiver) = state_with_status(ConnectionEvent::Connected {
+        pid,
+        hello,
+        selected_version: SUPPORTED_VERSIONS.max,
+    });
+    let app = enabled(state);
+    let control = PipeServer::bind(pid, StopEvent::new().unwrap()).unwrap();
+    let _peer = PipeClient::connect(pid).unwrap();
+    control.accept().unwrap();
+    let _server = Server::start(&control, hello.dll_instance_id, || {
+        let mut pixels = scene::buffer();
+        pixels[..2].copy_from_slice(&0xf800u16.to_le_bytes());
+        Some(Scene {
+            format: Format::Rgb565,
+            pixels,
+        })
+    })
+    .unwrap();
+    let result = call(
+        &app,
+        "capture_frame",
+        json!({"client":pid.to_string(), "include_cursor":false}),
+    )
+    .await;
+    assert_eq!(result["structuredContent"]["pid"], pid);
+    let bytes = STANDARD
+        .decode(result["content"][0]["data"].as_str().unwrap())
+        .unwrap();
+    let mut decoder = png::Decoder::new(io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut rgb = vec![0; scene::WIDTH * scene::HEIGHT * 3];
+    let info = decoder.next_frame(&mut rgb).unwrap();
+    assert_eq!((info.width, info.height), (640, 480));
+    assert_eq!(rgb[..6], [255, 0, 0, 255, 255, 255]);
 }
 
 #[tokio::test]

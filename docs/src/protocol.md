@@ -167,6 +167,32 @@ Request IDs wrap as `u32` and provide request/response correlation. They are
 separate from frame sequence numbers because unsolicited events may be
 interleaved and one future request may produce more than one frame.
 
+## Cursor-free scene transfer
+
+After a successful control handshake on a supported client, the DLL can
+serve one local connection at a time on `\\.\pipe\da-rpc-<pid>-scene-v1`.
+The optional pipe uses the control pipe's access restrictions. The DLL
+checks the requesting process against the current controller PID. The
+controller checks that the server PID matches the selected game process.
+Closing the control session stops the scene worker. Older peers continue
+to use the unchanged control protocol without this endpoint.
+
+Each connection carries one request and reply. There is no DRPC frame
+header on this pipe. All lengths are fixed, with no sender-selected sizes.
+
+| Direction | Field | Encoding |
+| --- | --- | --- |
+| Controller to DLL | Request | ASCII `SCN`, version byte `1`, then the exact 16 DLL instance ID bytes from Hello |
+| DLL to controller | Reply | ASCII `SCN`, version byte `1`, then a one-byte result |
+| DLL to controller | Pixels | Absent for result `0` (unavailable). Result `1` carries RGB555 and `2` carries RGB565. Both carry exactly 614,400 bytes. |
+| Controller to DLL | Receipt | One byte `1` after the entire reply has been read, before disconnect |
+
+Pixels are 640 by 480 little-endian 16-bit words in top-down row order
+without padding. Blue occupies the low five bits. The top bit of RGB555 is
+ignored. Reject wrong magic, version, instance or unknown result codes.
+Abandon incomplete transfers. The worker waits at most 1,500 ms per pending
+I/O operation and can cancel on shutdown. Neither side logs pixel data.
+
 ## Tick-hook health
 
 ```rust,ignore

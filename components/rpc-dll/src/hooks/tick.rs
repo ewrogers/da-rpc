@@ -190,6 +190,7 @@ fn observe_tick_untimed(tick_ms: u32) {
     crate::player::observe_tick(tick_ms);
     crate::state::observe_tick(tick_ms);
     snapshot::observe_tick();
+    crate::scene::observe_tick();
 }
 
 #[inline]
@@ -202,6 +203,7 @@ fn observe_tick_timed(tick_ms: u32) {
         crate::state::observe_tick(tick_ms);
     });
     diagnostics::measure(HookTimingStage::Snapshot, snapshot::observe_tick);
+    crate::scene::observe_tick();
 }
 
 #[cfg(test)]

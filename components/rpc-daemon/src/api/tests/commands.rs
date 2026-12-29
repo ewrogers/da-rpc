@@ -1,6 +1,6 @@
 use super::*;
 
-fn bulletin_snapshot() -> ModelClientSnapshot {
+pub(super) fn bulletin_snapshot() -> ModelClientSnapshot {
     let mut snapshot = game_snapshot();
     snapshot.active_bulletin = Some(ModelBulletinState {
         revision: 12,

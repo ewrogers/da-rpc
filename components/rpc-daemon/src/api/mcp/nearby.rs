@@ -1,6 +1,6 @@
 //! Filter visible objects before projecting optional player profiles.
 
-use super::{ApiError, ApiState, snapshot};
+use super::{ApiError, ApiState, Detail, snapshot};
 use crate::{
     api::invalid_object_query,
     state::{Direction, ObservationMetadata, PlayerVisual, WorldObject, WorldObjectKind},
@@ -8,15 +8,6 @@ use crate::{
 use darpc_model::WorldObject as ModelObject;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Default, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(inline)]
-enum Detail {
-    #[default]
-    Compact,
-    Full,
-}
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -8,6 +8,7 @@ use axum::Router;
 use serde_json::json;
 
 mod abilities;
+mod bulletin;
 mod dialogs;
 mod exchange;
 mod feedback;
@@ -175,6 +176,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_online_players",
         "inspect_player",
         "get_legend",
+        "get_bulletin",
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], true);
     }
@@ -201,6 +203,9 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "respond_exchange",
         "send_message",
         "emote",
+        "open_bulletin",
+        "navigate_bulletin",
+        "close_bulletin",
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], false);
     }
@@ -231,7 +236,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 45);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 48);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -264,6 +269,46 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert!(condition("walking_stopped")["properties"]["command_id"].is_object());
     assert!(condition("object_disappeared")["properties"]["object_id"].is_object());
     assert!(condition("field_map_opened").is_object());
+    let open = &find("open_bulletin")["inputSchema"];
+    assert_eq!(open["dependentRequired"], json!({"x":["y"],"y":["x"]}));
+    assert_eq!(open["required"], json!(["client"]));
+    let get = &find("get_bulletin")["inputSchema"]["properties"];
+    assert_eq!(get["detail"]["default"], "compact");
+    assert_eq!(get["detail"]["enum"], json!(["compact", "full"]));
+    let navigate = &find("navigate_bulletin")["inputSchema"];
+    assert_eq!(navigate["unevaluatedProperties"], false);
+    assert_eq!(navigate["properties"]["revision"]["minimum"], 1);
+    assert_eq!(
+        find("close_bulletin")["inputSchema"]["properties"]["revision"]["minimum"],
+        1
+    );
+    let actions = navigate["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|action| &action["properties"]["action"]["const"])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actions,
+        [
+            "open_section",
+            "select_section",
+            "open_entry",
+            "select_entry",
+            "load_older",
+            "scroll",
+            "back",
+            "forward",
+            "previous_entry",
+            "next_entry"
+        ]
+    );
+    assert!(condition("bulletin_opened").is_object());
+    assert!(condition("bulletin_closed").is_object());
+    let changed = &condition("bulletin_changed")["properties"];
+    for key in ["revision", "view", "section_id", "entry_id"] {
+        assert!(changed[key].is_object());
+    }
     let invite = &find("invite_to_group")["inputSchema"]["properties"]["target"];
     assert_eq!(invite["anyOf"][0]["maxLength"], 28);
     assert_eq!(invite["anyOf"][1]["minimum"], 1);

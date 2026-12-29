@@ -7,7 +7,7 @@ use crate::{
     api::{invalid_message_query, message_filter},
     commands::{self, LOOK_TIMEOUT_MS},
     messages::{DEFAULT_MESSAGE_COUNT, MAX_MESSAGE_COUNT, MessageChannel, Messages},
-    stream::{EventObservation, LookResult},
+    stream::{EventObservation, LookResult, PublishedEvent},
 };
 use axum::http::StatusCode;
 use darpc_model::{ClientMessage, StateUpdate};
@@ -212,7 +212,11 @@ pub(super) async fn look(
 
     let receive = async {
         loop {
-            let (event, _) = wait::next_event(&mut events, identity, baseline).await?;
+            let PublishedEvent::State { event, .. } =
+                wait::next_update(&mut events, identity, baseline).await?
+            else {
+                continue;
+            };
             let observation = EventObservation::new(identity.pid, identity, &event);
             if let StateUpdate::Look(reply) = event.update
                 && reply.command_id == status.command_id

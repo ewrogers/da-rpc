@@ -1,8 +1,10 @@
 use super::*;
+use darpc_model::{BulletinPagination, BulletinState, BulletinView};
 use darpc_protocol::{
     BulletinAction, BulletinBody, BulletinCommand, BulletinComposeKind, BulletinNavigation,
     BulletinOpen, BulletinRecipient, BulletinSubject,
 };
+use rmcp::schemars;
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -84,19 +86,11 @@ pub(crate) async fn action(
     request: Result<Json<BulletinActionRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = super::fresh_snapshot(&state, &identifier).await?;
-    if snapshot.lifecycle != ClientLifecycle::InGame {
-        return Err(conflict(
-            pid,
-            "client_not_in_game",
-            "the client is not currently in game",
-        ));
-    }
-    let opening = matches!(
+    let (pid, identity, snapshot) = session(&state, &identifier).await?;
+    if matches!(
         request.action,
         BulletinActionOptions::OpenServerList | BulletinActionOptions::OpenWorldBoard { .. }
-    );
-    if opening {
+    ) {
         if request.revision != 0 {
             return Err(bad_request(
                 pid,
@@ -105,32 +99,209 @@ pub(crate) async fn action(
             ));
         }
     } else {
-        let bulletin = snapshot.active_bulletin.as_ref().ok_or_else(|| {
-            conflict(
-                pid,
-                "bulletin_unavailable",
-                "no native bulletin session is active",
-            )
-        })?;
-        if bulletin.revision != request.revision {
-            return Err(conflict(
-                pid,
-                "stale_bulletin",
-                "the bulletin state changed after the supplied revision",
-            ));
-        }
+        reviewed(pid, &snapshot, request.revision)?;
     }
     let action = protocol_action(pid, request.action)?;
-    submit_action(
-        &state,
+    submit(&state, pid, identity, request.revision, action)
+        .await
+        .map(action_response)
+}
+
+async fn session(
+    state: &ApiState,
+    identifier: &str,
+) -> Result<(u32, ClientIdentity, Box<GameSnapshot>), ApiError> {
+    let (pid, identity, snapshot) = super::fresh_snapshot(state, identifier).await?;
+    if snapshot.lifecycle != ClientLifecycle::InGame {
+        return Err(conflict(
+            pid,
+            "client_not_in_game",
+            "the client is not currently in game",
+        ));
+    }
+    Ok((pid, identity, snapshot))
+}
+
+fn reviewed(pid: u32, snapshot: &GameSnapshot, revision: u32) -> Result<&BulletinState, ApiError> {
+    let bulletin = snapshot.active_bulletin.as_ref().ok_or_else(|| {
+        conflict(
+            pid,
+            "bulletin_unavailable",
+            "no native bulletin session is active",
+        )
+    })?;
+    if bulletin.revision != revision {
+        return Err(conflict(
+            pid,
+            "stale_bulletin",
+            "the bulletin state changed after the supplied revision",
+        ));
+    }
+    Ok(bulletin)
+}
+
+async fn submit(
+    state: &ApiState,
+    pid: u32,
+    identity: ClientIdentity,
+    revision: u32,
+    action: BulletinAction,
+) -> Result<CommandStatus, ApiError> {
+    execute_action(
+        state,
         pid,
         identity,
-        ProtocolKind::Bulletin(BulletinCommand {
-            revision: request.revision,
-            action,
-        }),
+        ProtocolKind::Bulletin(BulletinCommand { revision, action }),
     )
     .await
+}
+
+pub(crate) async fn open(
+    state: &ApiState,
+    identifier: &str,
+    tile: Option<(u16, u16)>,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = session(state, identifier).await?;
+    if snapshot.active_bulletin.is_some() {
+        return Err(conflict(
+            pid,
+            "bulletin_already_open",
+            "Read the open bulletin before navigating or closing it",
+        ));
+    }
+    let open = match tile {
+        Some((x, y)) => {
+            movement::validate_destination(
+                pid,
+                &snapshot,
+                Destination {
+                    x: x.into(),
+                    y: y.into(),
+                },
+            )?;
+            BulletinOpen::WorldTile { x, y }
+        }
+        None => BulletinOpen::ServerList,
+    };
+    submit(state, pid, identity, 0, BulletinAction::Open(open)).await
+}
+
+pub(crate) async fn close(
+    state: &ApiState,
+    identifier: &str,
+    revision: NonZeroU32,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = session(state, identifier).await?;
+    reviewed(pid, &snapshot, revision.get())?;
+    submit(state, pid, identity, revision.get(), BulletinAction::Close).await
+}
+
+/// Navigation deliberately excludes composition, submission and moderation.
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(inline)]
+pub(crate) enum Navigation {
+    OpenSection {
+        #[schemars(range(min = 0, max = u16::MAX))]
+        section_id: u16,
+    },
+    SelectSection {
+        #[schemars(range(min = 0, max = u16::MAX))]
+        section_id: u16,
+    },
+    OpenEntry {
+        #[schemars(range(min = i16::MIN, max = i16::MAX))]
+        entry_id: i16,
+    },
+    SelectEntry {
+        #[schemars(range(min = i16::MIN, max = i16::MAX))]
+        entry_id: i16,
+    },
+    LoadOlder {},
+    Scroll {
+        #[schemars(range(min = 0))]
+        position: i32,
+    },
+    Back {},
+    Forward {},
+    PreviousEntry {},
+    NextEntry {},
+}
+
+pub(crate) async fn navigate(
+    state: &ApiState,
+    identifier: &str,
+    revision: NonZeroU32,
+    navigation: Navigation,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = session(state, identifier).await?;
+    let bulletin = reviewed(pid, &snapshot, revision.get())?;
+    if bulletin.pending.is_some() {
+        return Err(conflict(
+            pid,
+            "bulletin_pending",
+            "Wait for the current bulletin request to finish",
+        ));
+    }
+    use BulletinView::{Entries, Entry, Sections};
+    use Navigation::*;
+    let action = match (navigation, &bulletin.view) {
+        (OpenSection { section_id }, Sections { sections, .. })
+            if sections.iter().any(|s| s.id == section_id) =>
+        {
+            BulletinAction::OpenSection { section_id }
+        }
+        (SelectSection { section_id }, Sections { sections, .. })
+            if sections.iter().any(|s| s.id == section_id) =>
+        {
+            BulletinAction::SelectSection { section_id }
+        }
+        (OpenEntry { entry_id }, Entries { entries, .. })
+            if entries.iter().any(|e| e.id == entry_id) =>
+        {
+            BulletinAction::OpenEntry { entry_id }
+        }
+        (SelectEntry { entry_id }, Entries { entries, .. })
+            if entries.iter().any(|e| e.id == entry_id) =>
+        {
+            BulletinAction::SelectEntry { entry_id }
+        }
+        (
+            LoadOlder {},
+            Entries {
+                entries,
+                pagination: BulletinPagination::Ready,
+                ..
+            },
+        ) if entries
+            .iter()
+            .map(|e| e.id)
+            .min()
+            .is_some_and(|oldest| oldest > 1) =>
+        {
+            BulletinAction::LoadOlder
+        }
+        (
+            Scroll { position },
+            Sections { viewport, .. } | Entries { viewport, .. } | Entry { viewport, .. },
+        ) if (0..=viewport.maximum).contains(&position) => BulletinAction::Scroll { position },
+        (Back {}, _) if bulletin.can_go_back => BulletinAction::Navigate(BulletinNavigation::Back),
+        (Forward {}, _) if bulletin.can_go_forward => {
+            BulletinAction::Navigate(BulletinNavigation::Forward)
+        }
+        (PreviousEntry {}, Entry { .. }) => {
+            BulletinAction::Navigate(BulletinNavigation::PreviousEntry)
+        }
+        (NextEntry {}, Entry { .. }) => BulletinAction::Navigate(BulletinNavigation::NextEntry),
+        _ => {
+            return Err(conflict(
+                pid,
+                "invalid_bulletin_action",
+                "That action or target is unavailable in the current bulletin view",
+            ));
+        }
+    };
+    submit(state, pid, identity, revision.get(), action).await
 }
 
 fn protocol_action(pid: u32, action: BulletinActionOptions) -> Result<BulletinAction, ApiError> {

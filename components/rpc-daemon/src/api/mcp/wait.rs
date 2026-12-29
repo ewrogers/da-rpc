@@ -1,5 +1,6 @@
 //! Read-only, bounded waits on a single connected client.
 
+mod bulletin;
 mod exchange;
 mod group;
 mod online;
@@ -30,7 +31,6 @@ use crate::{
     stream::{EventObservation, PublishedEvent, TilePosition, WalkingStopReason},
 };
 use axum::http::StatusCode;
-use chrono::{DateTime, Utc};
 use darpc_model::{
     AbilityUpdate, ClientLifecycle, ClientSnapshot, MovementUpdate, SequenceNumber, StateUpdate,
     WorldObject,
@@ -92,6 +92,12 @@ enum Condition {
         /// The dialog.revision of the page you answered.
         revision: NonZeroU32,
     },
+    /// A bulletin session is open, including one already visible.
+    BulletinOpened {},
+    /// A different bulletin revision is ready after navigation, optionally matching a page.
+    BulletinChanged(bulletin::Filter),
+    /// No bulletin is open, including an already closed session.
+    BulletinClosed {},
     /// A pending or newly received invitation, optionally from this exact player.
     GroupInvitationReceived {
         #[schemars(length(min = 1, max = darpc_game_client::GROUP_NAME_BYTES))]
@@ -233,6 +239,9 @@ enum Outcome {
     DialogChanged {
         dialog_revision: Option<u32>,
     },
+    BulletinOpened(bulletin::Page),
+    BulletinChanged(bulletin::Page),
+    BulletinClosed,
     GroupInvitationReceived {
         invitation_id: u32,
         inviter: String,
@@ -458,6 +467,9 @@ impl Condition {
                 Err(invalid("Who name must be nonblank and at most 24 bytes"))
             }
             Self::MessageReceived(ref filter) => filter.validate().map_err(invalid),
+            Self::BulletinChanged(ref filter) if !filter.valid() => Err(invalid(
+                "The requested bulletin view cannot have the supplied section or entry ID",
+            )),
             Self::Emoted(ref filter) => filter.selected_code().map(|_| ()).map_err(invalid),
             Self::SpellFinished { slot: Some(slot) } if SpellSlot::new(slot).is_none() => {
                 Err(invalid("Invalid spellbook slot"))
@@ -529,6 +541,13 @@ impl Condition {
                 Some(Outcome::DialogChanged {
                     dialog_revision: page.map(|d| d.revision),
                 })
+            }
+            Self::BulletinOpened {} | Self::BulletinChanged(_) | Self::BulletinClosed {} => {
+                // Subsequent pages and replacement snapshots are checked in publication order.
+                if previous.is_some() {
+                    return None;
+                }
+                bulletin::snapshot(self, None, current.active_bulletin.as_ref())
             }
             Self::GroupOpen { open } => group::setting(open, current.group.as_ref()?),
             Self::ExchangeOpened(_) | Self::ExchangeAccepted(_) if previous.is_none() => {
@@ -726,33 +745,43 @@ pub(super) fn stream_error(pid: u32) -> ApiError {
 
 // Subscribe before resolving the client. Reject events already in the baseline,
 // including events published after the corresponding observation was committed.
-pub(super) async fn next_event(
+pub(super) async fn next_update(
     events: &mut broadcast::Receiver<PublishedEvent>,
     identity: ClientIdentity,
     baseline: u32,
-) -> Result<(Box<darpc_model::StateEvent>, DateTime<Utc>), ApiError> {
+) -> Result<PublishedEvent, ApiError> {
     loop {
         let published = events
             .recv()
             .await
             .map_err(|_| stream_error(identity.pid))?;
-        match published {
+        match &published {
             PublishedEvent::State {
                 identity: source,
                 event,
-                observed_at_utc,
                 ..
-            } if source == identity
+            } if *source == identity
                 && SequenceNumber::new(event.sequence).is_after(SequenceNumber::new(baseline)) =>
             {
-                return Ok((event, observed_at_utc));
+                return Ok(published);
+            }
+            PublishedEvent::Snapshot {
+                identity: source,
+                current,
+                ..
+            } if *source == identity
+                && (current.event_sequence == baseline
+                    || SequenceNumber::new(current.event_sequence)
+                        .is_after(SequenceNumber::new(baseline))) =>
+            {
+                return Ok(published);
             }
             PublishedEvent::Closed {
                 identity: source, ..
             }
             | PublishedEvent::ResyncRequired {
                 identity: source, ..
-            } if source == identity => {
+            } if *source == identity => {
                 return Err(stream_error(identity.pid));
             }
             _ => {}
@@ -769,9 +798,37 @@ async fn match_event(
     character_name: Option<&str>,
 ) -> Result<(EventObservation, Outcome), ApiError> {
     loop {
-        let (event, observed_at) = next_event(&mut events, identity, baseline).await?;
+        let (event, observed_at) = match next_update(&mut events, identity, baseline).await? {
+            PublishedEvent::State {
+                event,
+                observed_at_utc,
+                ..
+            } => (event, observed_at_utc),
+            PublishedEvent::Snapshot {
+                previous, current, ..
+            } if current.lifecycle == ClientLifecycle::InGame => {
+                let Some(outcome) = bulletin::snapshot(
+                    condition,
+                    previous.active_bulletin.as_ref(),
+                    current.active_bulletin.as_ref(),
+                ) else {
+                    continue;
+                };
+                return Ok((
+                    EventObservation::from_snapshot(identity.pid, identity, &current),
+                    outcome,
+                ));
+            }
+            _ => continue,
+        };
         let observation = EventObservation::new(identity.pid, identity, &event);
         let outcome = match (condition, event.update) {
+            (_, StateUpdate::Bulletin(update)) => {
+                let Some(outcome) = bulletin::event(condition, &update) else {
+                    continue;
+                };
+                outcome
+            }
             (_, StateUpdate::Legend(update)) => {
                 let Some(outcome) = players::legend_event(condition, update) else {
                     continue;
@@ -907,7 +964,7 @@ async fn observe(
 
 pub(super) async fn run(
     server: &Server,
-    args: WaitFor,
+    mut args: WaitFor,
     context: RequestContext<RoleServer>,
 ) -> Result<WaitResult, ApiError> {
     let start = Instant::now();
@@ -931,6 +988,9 @@ pub(super) async fn run(
     let events = matches!(
         args.condition,
         Condition::WalkingStopped { .. }
+            | Condition::BulletinOpened {}
+            | Condition::BulletinChanged(_)
+            | Condition::BulletinClosed {}
             | Condition::LegendMarkAdded(_)
             | Condition::LegendMarkChanged(_)
             | Condition::LegendMarkRemoved(_)
@@ -963,6 +1023,14 @@ pub(super) async fn run(
         Some(Arc::clone(snapshot::current(client)?))
     };
     drop(registry);
+    // Replacement snapshots can share an event sequence. Exclude the already
+    // observed page even if its publication arrives just after subscription.
+    if let Condition::BulletinChanged(filter) = &mut args.condition
+        && filter.revision.is_none()
+        && let Some(page) = initial.as_ref().and_then(|s| s.active_bulletin.as_ref())
+    {
+        filter.revision = NonZeroU32::new(page.revision);
+    }
     let baseline = initial.as_ref().map(|s| s.event_sequence);
     let character_name = if matches!(args.condition, Condition::GroupMemberJoined { name: None }) {
         initial

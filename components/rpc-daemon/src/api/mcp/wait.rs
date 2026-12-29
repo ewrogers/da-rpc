@@ -4,6 +4,7 @@ mod bulletin;
 mod exchange;
 mod ground;
 mod group;
+mod items;
 mod online;
 mod players;
 mod refresh;
@@ -36,7 +37,7 @@ use darpc_model::{
     AbilityUpdate, ClientLifecycle, ClientSnapshot, MovementUpdate, SequenceNumber, StateUpdate,
     WorldObject,
 };
-use darpc_protocol::{ItemSlot, SpellSlot};
+use darpc_protocol::SpellSlot;
 use rmcp::{
     schemars,
     service::{RequestContext, RoleServer},
@@ -164,6 +165,14 @@ enum Condition {
     PickupFailed(ground::PickupFilter),
     /// An exact quantity is held. Specify either an item name or a slot.
     ItemQuantity(ItemQuantity),
+    /// Inventory total by name or quantity in a slot rises, optionally from a known count.
+    ItemQuantityIncreased(items::QuantityChange),
+    /// Inventory total by name or quantity in a slot falls, optionally from a known count.
+    ItemQuantityDecreased(items::QuantityChange),
+    /// Observe higher durability for the same item in the same slot. Start before repair.
+    DurabilityIncreased(items::DurabilityTarget),
+    /// An inventory or worn item is at its positive maximum durability. Can match immediately.
+    DurabilityFull(items::DurabilityTarget),
     /// Gold differs from the supplied pre-action balance or the balance at the start of the wait.
     GoldChanged { from: Option<u32> },
     /// A worn item changes, optionally in one equipment slot. Ignores durability wear.
@@ -342,6 +351,15 @@ enum Outcome {
     ItemQuantity {
         quantity: u64,
     },
+    ItemQuantityIncreased(items::Change),
+    ItemQuantityDecreased(items::Change),
+    DurabilityIncreased {
+        #[serde(flatten)]
+        item: items::Durability,
+        previous_durability: u32,
+        delta: u32,
+    },
+    DurabilityFull(items::Durability),
     GoldChanged {
         previous_gold: u32,
         gold: u32,
@@ -459,6 +477,21 @@ fn first_missing(from: &[WorldObject], other: &[WorldObject]) -> Option<u32> {
         .find(|id| !ids.contains(id))
 }
 
+fn prior_character<'a>(
+    previous: Option<&'a ClientSnapshot>,
+    current: &ClientSnapshot,
+) -> Option<&'a darpc_model::CharacterSnapshot> {
+    let previous = previous?;
+    let before = previous.character.as_ref()?;
+    let after = current.character.as_ref()?;
+    (previous.lifecycle == ClientLifecycle::InGame
+        && previous.world_generation == current.world_generation
+        && before.id.is_some()
+        && before.id == after.id
+        && before.name == after.name)
+        .then_some(before)
+}
+
 impl Condition {
     fn validate(&self, pid: u32, initial: &ClientSnapshot) -> Result<(), ApiError> {
         let invalid =
@@ -508,15 +541,15 @@ impl Condition {
             Self::SlotContains { ref name, .. } if name.trim().is_empty() || name.len() > 128 => {
                 Err(invalid("Slot name must be nonblank and at most 128 bytes"))
             }
-            Self::ItemQuantity(ref query) => match &query.item {
-                ItemSelector::Slot { slot } if ItemSlot::new(*slot).is_none() => {
-                    Err(invalid("Invalid inventory slot"))
-                }
-                ItemSelector::Name { name } if name.trim().is_empty() => {
-                    Err(invalid("Item name must not be blank"))
-                }
-                _ => Ok(()),
-            },
+            Self::ItemQuantity(ref query) => {
+                items::validate_quantity(&query.item, None).map_err(invalid)
+            }
+            Self::ItemQuantityIncreased(ref query) | Self::ItemQuantityDecreased(ref query) => {
+                items::validate_quantity(&query.item, query.from).map_err(invalid)
+            }
+            Self::DurabilityIncreased(ref target) | Self::DurabilityFull(ref target) => {
+                target.validate().map_err(invalid)
+            }
             Self::PlayerVisible(ref filter) | Self::PlayerInspected(ref filter)
                 if !filter.valid() =>
             {
@@ -562,6 +595,16 @@ impl Condition {
             Self::PlayerVisible(filter) | Self::PlayerInspected(filter) => {
                 filter.check(pid, current, matches!(self, Self::PlayerInspected(_)))
             }
+            Self::DurabilityFull(target) => match current.character.as_ref() {
+                Some(character) => target.full(pid, character),
+                None => Ok(None),
+            },
+            Self::DurabilityIncreased(target) => match current.character.as_ref() {
+                Some(character) => {
+                    target.increased(pid, prior_character(previous, current), character)
+                }
+                None => Ok(None),
+            },
             Self::SkillReady(selector) => {
                 let skill = ability::learned_skill(pid, current, selector)?;
                 Ok((!skill.cooldown.active).then_some(Outcome::SkillReady { slot: skill.slot }))
@@ -645,13 +688,7 @@ impl Condition {
                 (before != after).then_some(Outcome::InventoryChanged)
             }
             Self::SlotChanged { panel, slot } => {
-                let prior = prior?;
-                if prior.id.is_none()
-                    || prior.name != character?.name
-                    || previous?.world_generation != current.world_generation
-                {
-                    return None;
-                }
+                let prior = prior_character(previous, current)?;
                 let before = panel.view(prior)?.at(slot);
                 let after = panel.view(character?)?.at(slot);
                 (before != after).then(|| Outcome::SlotChanged {
@@ -686,6 +723,14 @@ impl Condition {
                 let quantity = query.item.quantity(character?.inventory.as_deref()?)?;
                 (quantity == query.quantity).then_some(Outcome::ItemQuantity { quantity })
             }
+            Self::ItemQuantityIncreased(ref query) => query
+                .changed(prior_character(previous, current), character?)
+                .filter(|change| change.delta > 0)
+                .map(Outcome::ItemQuantityIncreased),
+            Self::ItemQuantityDecreased(ref query) => query
+                .changed(prior_character(previous, current), character?)
+                .filter(|change| change.delta < 0)
+                .map(Outcome::ItemQuantityDecreased),
             Self::GoldChanged { from } => {
                 let previous_gold = from.or_else(|| prior.map(|old| old.gold))?;
                 let gold = character?.gold;
@@ -800,6 +845,8 @@ impl Condition {
             | Self::GroundItemAppeared(_)
             | Self::GroundItemDisappeared(_)
             | Self::PickupFailed(_)
+            | Self::DurabilityIncreased(_)
+            | Self::DurabilityFull(_)
             | Self::PlayerVisible(_)
             | Self::PlayerInspected(_)
             | Self::PlayerOnline(_)

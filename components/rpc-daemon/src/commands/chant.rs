@@ -101,6 +101,14 @@ async fn submit(
     identifier: &str,
     text: Option<ChantText>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
+    execute(state, identifier, text).await.map(action_response)
+}
+
+pub(crate) async fn execute(
+    state: &ApiState,
+    identifier: &str,
+    text: Option<ChantText>,
+) -> Result<CommandStatus, ApiError> {
     let (pid, identity, _) = action_client(state, identifier)?;
     let text = text.ok_or_else(|| {
         ApiError::new(
@@ -110,5 +118,5 @@ async fn submit(
             Some(pid),
         )
     })?;
-    submit_action(state, pid, identity, ProtocolKind::Chant(text)).await
+    execute_action(state, pid, identity, ProtocolKind::Chant(text)).await
 }

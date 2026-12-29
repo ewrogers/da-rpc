@@ -4,6 +4,7 @@ mod bulletin;
 mod capture;
 mod feedback;
 mod inventory;
+mod merchant;
 mod navigation;
 mod nearby;
 mod slots;
@@ -23,6 +24,7 @@ use bulletin::{CloseBulletin, GetBulletin, NavigateBulletin, OpenBulletin};
 use feedback::{GetMessages, LookAt};
 use interaction::transfer::{self, Asset, Target};
 use inventory::{DropGold, DropItem, GiveGold, GiveItem, ItemSelector};
+use merchant::{BankItem, RepairItem, SellItem};
 use navigation::{FaceObject, SelectFieldMap, WalkToObject};
 use nearby::NearbyQuery;
 use rmcp::{
@@ -508,6 +510,46 @@ impl Server {
     async fn pickup_item(&self, Parameters(arg): Parameters<TileTarget>) -> ToolResult {
         let position = Destination { x: arg.x, y: arg.y };
         command(interaction::pick_up(&self.state, &arg.client, position).await)
+    }
+
+    /// Ask a nearby banker to deposit an item. Check item_quantity_decreased for the result.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn deposit_item(&self, Parameters(arg): Parameters<BankItem>) -> ToolResult {
+        command(arg.deposit(&self.state).await)
+    }
+
+    /// Ask a nearby banker for a stored item. Check item_quantity_increased for the result.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn withdraw_item(&self, Parameters(arg): Parameters<BankItem>) -> ToolResult {
+        command(arg.withdraw(&self.state).await)
+    }
+
+    /// Ask a nearby merchant to buy an item. Check item_quantity_decreased and gold_changed.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn sell_item(&self, Parameters(arg): Parameters<SellItem>) -> ToolResult {
+        command(arg.sell(&self.state).await)
+    }
+
+    /// Ask a nearby NPC to repair an item or all gear. Can spend gold. Check durability_full.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn repair_item(&self, Parameters(arg): Parameters<RepairItem>) -> ToolResult {
+        command(arg.repair(&self.state).await)
     }
 
     /// Drop an item at a zero-based map tile. Others can pick it up. Check item_quantity afterward.

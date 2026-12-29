@@ -14,6 +14,7 @@ mod exchange;
 mod feedback;
 mod group;
 mod inventory;
+mod merchant;
 mod navigation;
 mod nearby;
 mod observations;
@@ -283,6 +284,28 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
             assert_eq!(args["amount"]["minimum"], 1);
         }
     }
+    for name in ["deposit_item", "withdraw_item", "sell_item", "repair_item"] {
+        let tool = find(name);
+        assert_eq!(tool["annotations"]["readOnlyHint"], false);
+        assert_eq!(tool["annotations"]["destructiveHint"], true);
+        assert_eq!(tool["annotations"]["idempotentHint"], false);
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"]["name"]["minLength"], 1);
+        if name == "repair_item" {
+            assert_eq!(schema["if"]["properties"]["all"]["const"], true);
+            assert_eq!(schema["then"]["not"]["required"], json!(["name"]));
+            assert_eq!(schema["else"]["required"], json!(["name"]));
+            assert!(schema["properties"]["name"].get("default").is_none());
+        } else {
+            assert_eq!(schema["required"], json!(["client", "name"]));
+        }
+        if matches!(name, "sell_item" | "repair_item") {
+            assert_eq!(schema["properties"]["all"]["default"], false);
+        } else {
+            assert!(schema["properties"].get("all").is_none());
+        }
+    }
     let respond = &find("respond_dialog")["inputSchema"];
     assert_eq!(respond["oneOf"].as_array().unwrap().len(), 5);
     let select = respond["oneOf"]
@@ -310,7 +333,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 54);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 58);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -569,14 +592,27 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         find("look_at")["inputSchema"]["dependentRequired"]["x"],
         json!(["y"])
     );
-    let quantity = wait["oneOf"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["properties"]["condition"]["const"] == "item_quantity")
-        .unwrap();
+    for name in ["durability_increased", "durability_full"] {
+        let target = condition(name);
+        assert_eq!(target["oneOf"].as_array().unwrap().len(), 3);
+        assert_eq!(target["anyOf"][0]["properties"]["slot"]["maximum"], 59);
+        assert_eq!(
+            target["anyOf"][1]["properties"]["equipment_slot"]["enum"]
+                .as_array()
+                .unwrap()
+                .len(),
+            18
+        );
+        assert_eq!(target["anyOf"][2]["properties"]["name"]["minLength"], 1);
+    }
+    let quantity = condition("item_quantity");
     assert_eq!(quantity["properties"]["quantity"]["minimum"], 0);
-    for input in [&find("use_item")["inputSchema"], quantity] {
+    for input in [
+        &find("use_item")["inputSchema"],
+        quantity,
+        condition("item_quantity_increased"),
+        condition("item_quantity_decreased"),
+    ] {
         assert_eq!(input["not"]["required"], json!(["slot", "name"]), "{input}");
         assert_eq!(input["anyOf"][0]["properties"]["slot"]["minimum"], 1);
         assert_eq!(input["anyOf"][0]["properties"]["slot"]["maximum"], 59);

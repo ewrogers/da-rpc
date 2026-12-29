@@ -79,7 +79,9 @@ connection or resynchronization captures a fresh baseline before its
 `stream.ready` boundary. The [MCP equipment tools](mcp.md#use-and-pick-up-items)
 can refresh that baseline on demand. Pending `equipment_changed` waits compare
 observed slots across snapshots, so a change that reverses between snapshots
-can go unseen.
+can go unseen. To check repairs, use the
+[durability waits](mcp.md#verify-an-npc-request). They share the same snapshot
+refresh as `equipment_changed`.
 
 ## Availability
 

@@ -264,7 +264,7 @@ async fn unavailable_equipment_is_never_an_empty_slot() {
 }
 
 #[tokio::test]
-async fn concurrent_equipment_waits_share_a_refresh_and_match_only_after_commit() {
+async fn equipment_and_durability_waits_share_a_refresh_and_match_only_after_commit() {
     let (_, mut registry) = state_and_registry();
     let (events, _events) = mpsc::channel();
     let (sender, receiver) = mpsc::sync_channel(2);
@@ -272,11 +272,14 @@ async fn concurrent_equipment_waits_share_a_refresh_and_match_only_after_commit(
         .with_command_sender(sender);
     let app = enabled(state.clone());
     let args = json!({"client":"silo","condition":"equipment_changed","timeout_ms":2500});
-    let (first, second, ()) = tokio::join!(
-        call(&app, "wait_for", args.clone()),
+    let increased = json!({"client":"42","condition":"durability_increased","equipment_slot":"armor","timeout_ms":2500});
+    let full = json!({"client":"42","condition":"durability_full","name":"Hy-Brasyl Armor","timeout_ms":2500});
+    let (change, repair, maximum, ()) = tokio::join!(
         call(&app, "wait_for", args),
+        call(&app, "wait_for", increased),
+        call(&app, "wait_for", full),
         async {
-            subscribed(&state, 2).await;
+            subscribed(&state, 3).await;
             let call = tokio::time::timeout(Duration::from_secs(2), async {
                 loop {
                     if let Ok(call) = receiver.try_recv() {
@@ -293,18 +296,33 @@ async fn concurrent_equipment_waits_share_a_refresh_and_match_only_after_commit(
                 ClientOperation::Snapshot(SnapshotFreshness::Recent)
             );
             let mut changed = game_snapshot();
-            changed.character.as_mut().unwrap().equipment = Some(vec![]);
+            let gear = changed
+                .character
+                .as_mut()
+                .unwrap()
+                .equipment
+                .as_mut()
+                .unwrap();
+            gear[0].durability = gear[0].max_durability;
+            gear.push(ModelEquipmentItem {
+                slot: ModelEquipmentSlot::Helmet,
+                name: Some("Helmet".into()),
+                ..gear[0].clone()
+            });
             call.reply
                 .send(CommandReply::Snapshot(Box::new(changed.clone())))
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(25)).await;
-            assert_eq!(state.observations.receiver_count(), 2);
+            assert_eq!(state.observations.receiver_count(), 3);
             assert!(receiver.try_recv().is_err());
             commit_change(&state, &mut registry, replacement(changed));
         },
     );
-    for result in [first, second] {
-        assert_eq!(result["structuredContent"]["slot"], "armor", "{result}");
-    }
+    assert_eq!(change["structuredContent"]["slot"], "helmet", "{change}");
+    assert_eq!(repair["structuredContent"]["delta"], 100, "{repair}");
+    assert_eq!(
+        maximum["structuredContent"]["equipment_slot"], "armor",
+        "{maximum}"
+    );
     assert_eq!(state.observations.receiver_count(), 0);
 }

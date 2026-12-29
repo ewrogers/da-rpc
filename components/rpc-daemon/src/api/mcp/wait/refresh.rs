@@ -22,7 +22,9 @@ pub(super) enum Kind {
 impl Kind {
     pub(super) fn for_condition(condition: &Condition) -> Option<Self> {
         match condition {
-            Condition::EquipmentChanged { .. } => Some(Self::Equipment),
+            Condition::EquipmentChanged { .. }
+            | Condition::DurabilityIncreased(_)
+            | Condition::DurabilityFull(_) => Some(Self::Equipment),
             Condition::LegendMarkAdded(_)
             | Condition::LegendMarkChanged(_)
             | Condition::LegendMarkRemoved(_) => Some(Self::Legend),

@@ -57,6 +57,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`get_slot_layout`](#organize-slots) | Occupied and empty inventory, skill or spell slots |
 | [`swap_items`, `swap_skills`, `swap_spells`](#organize-slots) | Swap two entries in a panel or move one to an empty slot |
 | [`use_item`, `unequip`, `pickup_item`](#use-and-pick-up-items) | Use or equip an inventory item, remove gear, or pick up an item at a tile |
+| [`deposit_item`, `withdraw_item`](#bank-sell-and-repair-items) | Ask a nearby banker to store or return a named item |
+| [`sell_item`, `repair_item`](#bank-sell-and-repair-items) | Ask an NPC to buy an item or repair gear |
 | [`drop_item`, `drop_gold`](#drop-or-give-items-and-gold) | Drop one stack quantity or a gold amount at an explicit tile |
 | [`give_item`, `give_gold`](#drop-or-give-items-and-gold) | Give an item or gold to a visible player, monster or NPC |
 | `get_skills`, `get_spells`, `get_active_effects` | [Skills](skills.md), [spells](spells.md) or [effects](effects.md) |
@@ -615,6 +617,59 @@ answering the NPC. For example, if you sold your last Rum and started with
 Check the signed `delta` against the expected price. Another action can also
 change your balance.
 
+## Bank, sell and repair items
+
+Stand near an NPC that offers the service. Each tool submits one
+[fixed phrase](inventory.md#chant-and-npc-item-actions) through the chant
+channel. There is no NPC ID, slot or quantity argument. Copy the exact
+case-sensitive name, including punctuation and spaces. The name must be
+nonblank, printable ASCII and the complete phrase must fit in 255 bytes.
+You can withdraw an item even when you carry none.
+
+| Tool | Example arguments |
+| --- | --- |
+| `deposit_item` | `{"client":"42","name":"Dark Belt"}` |
+| `withdraw_item` | `{"client":"42","name":"Dark Belt"}` |
+| `sell_item` | `{"client":"42","name":"Rum"}` |
+| `sell_item` | `{"client":"42","name":"Rum","all":true}` |
+| `repair_item` | `{"client":"42","name":"Hy-Brasyl Armor"}` |
+| `repair_item` | `{"client":"42","all":true}` |
+
+`all` defaults to `false`. For a sale, `"all":true` requests every copy of
+the named item. Single sales reject a name beginning with the word `all`
+because it can change the phrase into a bulk sale. For a repair, supply
+either the item name or `"all":true`. The name `all` is reserved, even with
+different capitalization or surrounding spaces. Repairing all eligible gear
+can spend gold across multiple items.
+
+### Verify an NPC request
+
+An executed command confirms local submission. Check the inventory, gear,
+balance or NPC reply before retrying. Record the count before a deposit,
+withdrawal or sale and pass it as `from` to catch a fast response.
+
+| Check | Example arguments for `wait_for` |
+| --- | --- |
+| Received a belt | `{"client":"42","condition":"item_quantity_increased","name":"Dark Belt","from":0}` |
+| Fewer than three Rum remain | `{"client":"42","condition":"item_quantity_decreased","name":"Rum","from":3}` |
+| Worn armor improves | `{"client":"42","condition":"durability_increased","equipment_slot":"armor"}` |
+| Item in inventory slot 5 is fully repaired | `{"client":"42","condition":"durability_full","slot":5}` |
+
+Quantity waits compare the total across all matching stacks by `name` or
+the count in one inventory `slot`. Moving an item can change a slot count.
+Use the name to follow a total across moves. Without `from`, each wait
+compares successive committed observations. Names in waits ignore ASCII case.
+
+For durability, specify one inventory `slot`, one `equipment_slot` or a
+unique `name` across both collections. A name requires both collections and
+known item names. For `ambiguous_item_name`, select a slot. For worn gear,
+read `get_equipment` first to refresh the baseline. Start
+`durability_increased` before requesting a repair. It compares the slot,
+name, sprite, dye color and maximum durability across observations.
+A swap between indistinguishable items can look like a repair. Use
+`durability_full` to check the current condition after the request.
+Both waits return the slot, name, `durability` and `max_durability`.
+
 ## Drop or give items and gold
 
 Check the item, amount and destination before submitting a transfer. Other
@@ -824,6 +879,10 @@ already have advanced.
 | `ground_item_disappeared` | A matching ground item leaves a known view after the wait begins. Returns its last observed details. |
 | `pickup_failed` | Next correlated carry-limit rejection. Optionally filter by item `name` or the attempted tile. |
 | `item_quantity` | Supply `quantity` and either `name` or `slot` as for `use_item`. Matches the exact total across all matching stacks by name, or the quantity in one slot. Returns `quantity`. Zero matches absence or an empty slot. |
+| `item_quantity_increased` | A [quantity](#verify-an-npc-request) rises by `name` or `slot`. Optional `from` supplies the pre-action count. Returns `previous_quantity`, `quantity` and signed `delta`. |
+| `item_quantity_decreased` | Same arguments and result as `item_quantity_increased` for a decrease, including removal of the last copy. |
+| `durability_increased` | [An item's durability](#verify-an-npc-request) rises in the same slot. Includes `previous_durability` and positive `delta`. |
+| `durability_full` | The selected item's durability equals its positive maximum. Can match immediately. |
 | `gold_changed` | Returns `previous_gold`, `gold` and signed `delta`. Supply an optional pre-action balance in `from` for an immediate comparison. Otherwise waits for a balance change after the call starts. |
 | `equipment_changed` | Returns the first equipment `slot` where an item was added, removed, or changed. Supply `slot` to watch one slot. Compares name, sprite and dye color. Durability changes and outgoing requests alone do not match. |
 | `player_visible` | A player with the given `name` is in view. Includes hidden players by default. Set `include_hidden` to false to exclude them. Returns `object_id`, `name`, `x`, `y` and `is_hidden`. |
@@ -887,9 +946,9 @@ There is no replay. Use a PID before login. Each wait stays with the selected
 process and DLL instance, even when selected by name.
 
 The daemon listens asynchronously for committed observations and events.
-Equipment waits share at most one snapshot request per client instance
-every 500 milliseconds. Legend changes arrive on self-look, so pending
-legend waits share at most one self-look request per client instance
+Equipment and durability waits share at most one snapshot request per
+client instance every 500 milliseconds. Legend changes arrive on self-look,
+so pending legend waits share at most one self-look request per client instance
 every two seconds, starting after two seconds. A shorter wait can still
 match an incoming update. A brief change between reads can go unseen.
 Neither `player_visible` nor `player_inspected` sends an inspection request.
@@ -993,6 +1052,12 @@ equipment on a character with inventory space, read `get_equipment`, start
 a slot-specific wait, and remove a piece of gear you can equip again. Verify
 that the slot clears and the item appears in inventory. Use its new inventory
 slot to equip it again and confirm the original gear is back.
+
+To check banking, use a low-value item and allow for possible fees. Record
+the count, deposit one item and verify the decrease. Withdraw it and confirm
+the original count. Check a sale only with an item you can give up. Check
+a repair with damaged gear and a known budget. Verify the item and gold
+changes separately. The synthetic tests cover both bulk phrases.
 
 To test slot organization on a client you control, choose an occupied
 source and an empty destination in each panel. Record the original layout.

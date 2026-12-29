@@ -7,7 +7,7 @@ use crate::{
     field_map::FieldMapState,
     message_dialog::MessageDialogsState,
     registry::{ClientIdentity, ClientSnapshot, ClientSnapshotStatus, hex},
-    state::{Effect, WorldObject},
+    state::Effect,
 };
 use axum::http::StatusCode;
 use darpc_model::ClientSnapshot as GameSnapshot;
@@ -20,7 +20,6 @@ pub(super) struct Snapshot {
     #[serde(flatten)]
     status: GameStatus,
     effects: Option<Vec<Effect>>,
-    objects: Option<Vec<WorldObject>>,
     dialog: Option<DialogState>,
     message_dialogs: MessageDialogsState,
     field_map: Option<FieldMapState>,
@@ -72,10 +71,6 @@ pub(super) fn read(state: &ApiState, selector: &str) -> Result<Snapshot, ApiErro
             .as_ref()
             .and_then(|c| c.effects.as_ref())
             .map(|effects| effects.iter().copied().map(Effect::from).collect()),
-        objects: snapshot
-            .objects
-            .as_ref()
-            .map(|objects| objects.iter().map(WorldObject::from).collect()),
         dialog: snapshot.dialog.as_ref().map(DialogState::from),
         message_dialogs: MessageDialogsState::from(&snapshot.message_dialogs),
         field_map: snapshot.active_field_map.as_ref().map(FieldMapState::from),

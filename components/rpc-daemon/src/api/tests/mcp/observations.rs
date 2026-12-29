@@ -49,18 +49,13 @@ async fn wait_during(args: Value, changes: Vec<ConnectionEvent>) -> Value {
 }
 
 #[tokio::test]
-async fn combined_snapshot_uses_one_observation_and_matches_domain_reads() {
+async fn snapshot_keeps_character_and_ui_without_nearby_objects() {
     let app = enabled(state());
     let args = json!({"client":"silo"});
     let snapshot = call(&app, "get_snapshot", args.clone()).await;
     let data = &snapshot["structuredContent"];
     assert_eq!(data["instance_id"], "ab".repeat(16));
-    for name in [
-        "get_character",
-        "get_active_effects",
-        "get_nearby_objects",
-        "get_dialog",
-    ] {
+    for name in ["get_character", "get_active_effects", "get_dialog"] {
         let domain = call(&app, name, args.clone()).await;
         for (key, expected) in domain["structuredContent"].as_object().unwrap() {
             assert_eq!(&data[key], expected, "{key}");
@@ -69,8 +64,8 @@ async fn combined_snapshot_uses_one_observation_and_matches_domain_reads() {
     assert_eq!(data["field_map"]["revision"], 11);
     assert_eq!(data["message_dialogs"]["dialogs"], json!([]));
     assert_eq!(data["bulletin_open"], false);
-    for sensitive in ["bulletin", "messages", "mail"] {
-        assert!(data.get(sensitive).is_none());
+    for excluded in ["objects", "bulletin", "messages", "mail"] {
+        assert!(data.get(excluded).is_none());
     }
 }
 
@@ -87,9 +82,9 @@ async fn title_screen_does_not_invent_character_or_collection_data() {
     let snapshot = call(&app, "get_snapshot", json!({"client":"42"})).await;
     let data = &snapshot["structuredContent"];
     assert_eq!(data["lifecycle"], "title");
+    assert!(data.get("objects").is_none());
     for key in [
         "character",
-        "objects",
         "dialog",
         "map",
         "planned_route",
@@ -331,6 +326,7 @@ async fn disconnect_and_stale_data_interrupt_waits_and_reject_further_reads() {
         let app = enabled(state);
         for (tool, args) in [
             ("get_snapshot", json!({"client":"42"})),
+            ("get_nearby_objects", json!({"client":"42"})),
             ("wait_for", json!({"client":"42","condition":"in_game"})),
         ] {
             let result = call(&app, tool, args).await;

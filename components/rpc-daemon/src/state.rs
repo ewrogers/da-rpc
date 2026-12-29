@@ -445,4 +445,6 @@ pub(crate) use collections::{
     CooldownStatus, Effect, EffectDuration, Effects, EquipmentItem, EquipmentSlot, InventoryItem,
     Skill, Spell, SpellTargetType,
 };
-pub(crate) use objects::{Direction, PlayerIdentity, WorldObject, WorldObjectKind, WorldObjects};
+pub(crate) use objects::{
+    Direction, PlayerIdentity, PlayerVisual, WorldObject, WorldObjectKind, WorldObjects,
+};

@@ -3,6 +3,7 @@ use crate::{api::router_with_shutdown, commands::ClientOperation, shutdown::Shut
 use axum::Router;
 use serde_json::json;
 
+mod nearby;
 mod observations;
 
 fn enabled(state: ApiState) -> Router {
@@ -80,9 +81,20 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
     let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
-    for name in ["get_snapshot", "wait_for"] {
+    for name in ["get_snapshot", "get_nearby_objects", "wait_for"] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], true);
     }
+    let nearby = &find("get_nearby_objects")["inputSchema"];
+    assert_eq!(nearby["required"], json!(["client"]));
+    assert_eq!(nearby["properties"]["detail"]["default"], "compact");
+    assert_eq!(
+        nearby["properties"]["detail"]["enum"],
+        json!(["compact", "full"])
+    );
+    assert_eq!(nearby["properties"]["include_self"]["default"], true);
+    assert_eq!(nearby["properties"]["types"]["minItems"], 1);
+    assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
+    assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
     assert_eq!(wait["oneOf"].as_array().unwrap().len(), 9);
     assert_eq!(wait["properties"]["timeout_ms"]["maximum"], 60_000);
@@ -212,7 +224,6 @@ async fn observations_match_rest_and_refuse_stale_data() {
         ("get_skills", "skills"),
         ("get_spells", "spells"),
         ("get_active_effects", "effects"),
-        ("get_nearby_objects", "objects"),
         ("get_dialog", "dialog"),
     ] {
         let rest = app

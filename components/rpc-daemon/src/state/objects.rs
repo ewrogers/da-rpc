@@ -4,7 +4,8 @@ use darpc_model::{
     HumanVisual as ModelHumanVisual, PlayerVisual as ModelPlayerVisual,
     WorldObject as ModelWorldObject,
 };
-use serde::Serialize;
+use rmcp::schemars;
+use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use utoipa::ToSchema;
 
@@ -25,20 +26,38 @@ impl WorldObjects {
             objects: snapshot.objects.as_ref().map(|objects| {
                 objects
                     .iter()
+                    .filter(|&object| {
+                        kinds.is_none_or(|kinds| kinds.contains(&WorldObjectKind::from(object)))
+                    })
                     .map(WorldObject::from)
-                    .filter(|object| kinds.is_none_or(|kinds| kinds.contains(&object.kind())))
                     .collect()
             }),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub(crate) enum WorldObjectKind {
     Player,
     Monster,
+    #[serde(alias = "npc")]
     Mundane,
     Item,
+}
+
+impl From<&ModelWorldObject> for WorldObjectKind {
+    fn from(object: &ModelWorldObject) -> Self {
+        match object {
+            ModelWorldObject::Player { .. } => Self::Player,
+            ModelWorldObject::Creature { kind, .. } => match kind {
+                ModelCreatureKind::Monster => Self::Monster,
+                ModelCreatureKind::Npc => Self::Mundane,
+            },
+            ModelWorldObject::Item { .. } => Self::Item,
+        }
+    }
 }
 
 impl FromStr for WorldObjectKind {
@@ -96,17 +115,6 @@ pub(crate) enum WorldObject {
         z_index: u16,
         is_solid: bool,
     },
-}
-
-impl WorldObject {
-    fn kind(&self) -> WorldObjectKind {
-        match self {
-            Self::Player { .. } => WorldObjectKind::Player,
-            Self::Monster { .. } => WorldObjectKind::Monster,
-            Self::Mundane { .. } => WorldObjectKind::Mundane,
-            Self::Item { .. } => WorldObjectKind::Item,
-        }
-    }
 }
 
 impl From<&ModelWorldObject> for WorldObject {

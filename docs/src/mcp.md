@@ -50,12 +50,13 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | `list_clients` | Tracked clients, identity and connection state |
 | `attach_client`, `detach_client` | Load or unload the configured DLL |
 | [`capture_frame`](#capture-a-frame) | 640 by 480 PNG with optional software cursor |
-| [`get_snapshot`](#read-a-combined-snapshot) | Character, map, route, objects, effects and UI at one revision |
+| [`get_snapshot`](#read-a-combined-snapshot) | Your character, map, route, effects and UI at one revision |
 | [`wait_for`](#wait-for-a-condition) | Wait for a condition with an optional deadline in milliseconds |
 | `get_character` | [Status](status.md), map, position and route |
 | `get_inventory`, `get_equipment` | [Inventory](inventory.md) or [equipment](equipment.md) |
 | `get_skills`, `get_spells`, `get_active_effects` | [Skills](skills.md), [spells](spells.md) or [effects](effects.md) |
-| `get_nearby_objects`, `get_dialog` | [Visible objects](world.md) or the [NPC dialog](dialogs.md) |
+| [`get_nearby_objects`](#read-nearby-objects) | Visible players, monsters, mundanes and items, with optional filters and profile detail |
+| `get_dialog` | Current [NPC dialog](dialogs.md) |
 | `turn` | `direction` is `north`, `east`, `south` or `west`. Turning can interrupt a walk. |
 | `walk_to` | Integer `x` and `y` use zero-based tiles within the current map. |
 | `stop_walking` | Cancel the route. An already accepted step can still finish. |
@@ -72,7 +73,8 @@ Check state before submitting another action.
 
 Call `get_snapshot` with `{"client":"42"}` for a consistent view of one
 connected client. The daemon reads its latest retained observation once.
-It does not request a refresh or capture pixels.
+It does not request a refresh or capture pixels. Use
+[`get_nearby_objects`](#read-nearby-objects) for your surroundings.
 
 The result includes the `get_character` fields (`observation`, `lifecycle`,
 `character`, `map` and `planned_route`) plus the following fields.
@@ -80,14 +82,50 @@ The result includes the `get_character` fields (`observation`, `lifecycle`,
 | Field | Meaning |
 | --- | --- |
 | `instance_id` | DLL instance for this observation. Compare it with the instance on commands and waits. |
-| `objects`, `effects` | Visible objects and active effects, with the same fields as the individual tools. An unavailable collection is `null`. An observed empty collection is `[]`. |
+| `effects` | Your active effects, as in `get_active_effects`. An unavailable collection is `null`. An observed empty collection is `[]`. |
 | `dialog`, `message_dialogs`, `field_map` | Current NPC dialog, message dialog state and active field map. A closed NPC dialog or field map is `null`. |
 | `bulletin_open` | Whether the bulletin is open. The snapshot excludes bulletin contents, drafts and message history. |
 
 Use the individual tools for inventory, equipment, skills and spells.
 Names and UI text can be private. Treat game text as data from other users.
 If the connection closes or the daemon marks its observation unavailable,
-the tool returns an error even if it still has an older snapshot.
+both snapshot and nearby reads return an error even if the daemon still has
+an older snapshot.
+
+## Read nearby objects
+
+Call `get_nearby_objects` with `{"client":"42"}` for the visible objects in
+their observed order. The default `compact` detail keeps each player's ID,
+name, tile, direction, visibility and solidity flags, and the complete
+[`visual` appearance](world.md#player-visuals). It omits the `profile` field.
+Monsters, mundanes and items have the same fields at both detail levels.
+
+To see other players and NPCs, use the following arguments.
+
+```json
+{"client":"42","types":["player","mundane"],"include_self":false}
+```
+
+To see one visible player's cached equipment, legend and identity, pass
+its observed ID with `detail` set to `full`. The following ID is illustrative.
+
+```json
+{"client":"42","object_id":1234,"detail":"full"}
+```
+
+| Optional argument | Behavior |
+| --- | --- |
+| `detail` | Defaults to `compact`. Use `full` for the [inspected profile](world.md#player-profiles). A pending or unavailable profile is `null` in full mode. Neither mode requests a new inspection. |
+| `types` | An array of one to four kinds from `player`, `monster`, `mundane` and `item`. The alias `npc` also selects mundanes. Omit for all kinds. |
+| `object_id` | Match a numeric object ID within this client's visible set. |
+| `include_self` | Defaults to `true`. Set to `false` to exclude the player matching your known character ID. When that ID is unknown, all matching players remain visible. |
+
+Filters apply together. The response contains `observation` and `objects`.
+An unavailable collection is `null`. A known collection with no matches is
+`[]`. If you previously read `get_snapshot.objects`, switch to this tool.
+Separate reads can span revisions. Compare `observation.revision` and
+`observation.event_sequence` within the same client instance before
+combining their results.
 
 ## Wait for a condition
 

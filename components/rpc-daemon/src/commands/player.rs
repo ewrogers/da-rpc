@@ -43,7 +43,8 @@ pub(crate) async fn cached_player(
             Some(pid),
         )
     })?;
-    let player = visible_player(pid, snapshot, &player_name)?;
+    let player = visible_player(pid, snapshot, &player_name)?
+        .ok_or_else(|| missing_player(pid, &player_name))?;
     Ok(Json(crate::state::WorldObject::from(player)))
 }
 
@@ -68,18 +69,77 @@ pub(crate) async fn inspect_player(
     State(state): State<ApiState>,
     Path((identifier, player_name)): Path<(String, String)>,
 ) -> Result<Json<crate::state::WorldObject>, ApiError> {
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let player = visible_player(pid, &snapshot, &player_name)?;
-    let id = NonZeroU32::new(player.id()).ok_or_else(|| unavailable(pid))?;
-    let player = request(&state, pid, identity, id).await?;
-    Ok(Json(crate::state::WorldObject::from(&player)))
+    inspect(
+        &state,
+        &identifier,
+        &dialog::ObjectTarget::Name(player_name),
+    )
+    .await
+    .map(Json)
 }
 
-fn visible_player<'a>(
+pub(crate) async fn inspect(
+    state: &ApiState,
+    identifier: &str,
+    target: &dialog::ObjectTarget,
+) -> Result<crate::state::WorldObject, ApiError> {
+    let (pid, identity, snapshot) = action_client(state, identifier)?;
+    let player = match target {
+        dialog::ObjectTarget::Id(0) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_player_target",
+                "Player ID must be positive",
+                Some(pid),
+            ));
+        }
+        dialog::ObjectTarget::Name(name)
+            if name.trim().is_empty() || name.len() > darpc_protocol::MAX_OBJECT_NAME_LEN =>
+        {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_player_target",
+                "Player name must be nonblank and at most 63 bytes",
+                Some(pid),
+            ));
+        }
+        dialog::ObjectTarget::Name(name) => {
+            visible_player(pid, &snapshot, name)?.ok_or_else(|| missing_player(pid, name))?
+        }
+        dialog::ObjectTarget::Id(id) => snapshot
+            .objects
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|p| matches!(p, WorldObject::Player { id: actual, .. } if actual == id))
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "visible_player_not_found",
+                    "No visible player has this ID",
+                    Some(pid),
+                )
+            })?,
+    };
+    let id = NonZeroU32::new(player.id()).ok_or_else(|| unavailable(pid))?;
+    let player = request(state, pid, identity, id).await?;
+    Ok(crate::state::WorldObject::from(&player))
+}
+
+fn missing_player(pid: u32, player_name: &str) -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "visible_player_not_found",
+        format!("no visible player is named {player_name:?}"),
+        Some(pid),
+    )
+}
+
+pub(crate) fn visible_player<'a>(
     pid: u32,
     snapshot: &'a GameSnapshot,
     player_name: &str,
-) -> Result<&'a WorldObject, ApiError> {
+) -> Result<Option<&'a WorldObject>, ApiError> {
     let mut matches = snapshot
         .objects
         .as_deref()
@@ -92,14 +152,7 @@ fn visible_player<'a>(
                     if name.eq_ignore_ascii_case(player_name)
             )
         });
-    let player = matches.next().ok_or_else(|| {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            "visible_player_not_found",
-            format!("no visible player is named {player_name:?}"),
-            Some(pid),
-        )
-    })?;
+    let player = matches.next();
     if matches.next().is_some() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -131,7 +184,10 @@ async fn request(
     .await?;
     loop {
         match result {
-            ProtocolResult::Player { player, .. } if player.id() == id.get() => return Ok(*player),
+            ProtocolResult::Player { player, .. } if matches!(&*player, WorldObject::Player { id: actual, profile: Some(_), .. } if *actual == id.get()) =>
+            {
+                return Ok(*player);
+            }
             ProtocolResult::Status(status) if status.state == ProtocolState::Accepted => {
                 if Instant::now() >= deadline {
                     return Err(inspect_timeout(pid));

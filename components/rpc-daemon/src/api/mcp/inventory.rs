@@ -1,19 +1,8 @@
 //! Inventory selection and observed changes to worn equipment.
 
-use super::{ApiError, ApiState};
-use crate::{
-    commands::{self, SnapshotFreshness},
-    registry::ClientIdentity,
-};
 use darpc_model::{EquipmentItem, EquipmentSlot, InventoryItem};
 use rmcp::schemars;
 use serde::Deserialize;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-use tokio::time::Instant;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
@@ -75,39 +64,4 @@ pub(super) fn changed_slot(
         .filter(|&slot| filter.is_none_or(|requested| requested == slot))
         .find(|&slot| worn(before, slot) != worn(after, slot))
         .map(Into::into)
-}
-
-const EQUIPMENT_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
-
-// Equipment is only present in full snapshots. Share the refresh budget across
-// requests for one instance and let observe compare the committed snapshots.
-#[derive(Clone, Default)]
-pub(super) struct EquipmentRefreshes(Arc<Mutex<BTreeMap<ClientIdentity, Instant>>>);
-
-impl EquipmentRefreshes {
-    fn reserve(&self, identity: ClientIdentity) -> bool {
-        let mut recent = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let now = Instant::now();
-        recent.retain(|_, last| now.duration_since(*last) < EQUIPMENT_REFRESH_INTERVAL);
-        if recent.contains_key(&identity) {
-            return false;
-        }
-        recent.insert(identity, now);
-        true
-    }
-
-    pub(super) async fn refresh(&self, state: &ApiState, identity: ClientIdentity) -> ApiError {
-        loop {
-            tokio::time::sleep(EQUIPMENT_REFRESH_INTERVAL).await;
-            if self.reserve(identity)
-                && let Err(error) =
-                    commands::snapshot_for(state, identity, SnapshotFreshness::Recent).await
-            {
-                return error;
-            }
-        }
-    }
 }

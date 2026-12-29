@@ -7,7 +7,7 @@ use darpc_model::{
     CreatureKind, Direction, HumanVisual, MAX_WORLD_OBJECTS, PlayerVisual, WorldObject,
 };
 
-const MAX_OBJECT_NAME_LEN: usize = 63;
+pub const MAX_OBJECT_NAME_LEN: usize = 63;
 
 pub(super) fn encode(
     output: &mut Vec<u8>,

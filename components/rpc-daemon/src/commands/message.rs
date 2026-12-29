@@ -3,9 +3,13 @@ use darpc_protocol::{
     MAX_MESSAGE_CONTENT_LEN, MAX_MESSAGE_RECIPIENT_LEN, MessageCommand, MessageContent,
     MessageRecipient,
 };
+use rmcp::schemars;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub(crate) enum SendMessageChannel {
     Say,
     Shout,
@@ -14,13 +18,16 @@ pub(crate) enum SendMessageChannel {
     Whisper,
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline)]
 pub(crate) struct SendMessageOptions {
     channel: SendMessageChannel,
     /// Required for whisper and rejected for every other channel.
+    #[schemars(length(min = 1, max = MAX_MESSAGE_RECIPIENT_LEN))]
     recipient: Option<String>,
     /// Nonempty ASCII content of at most 100 characters.
+    #[schemars(length(min = 1, max = MAX_MESSAGE_CONTENT_LEN))]
     content: String,
 }
 
@@ -48,7 +55,17 @@ pub(crate) async fn send(
     request: Result<Json<SendMessageOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, _) = action_client(&state, &identifier)?;
+    submit(&state, &identifier, request)
+        .await
+        .map(action_response)
+}
+
+pub(crate) async fn submit(
+    state: &ApiState,
+    identifier: &str,
+    request: SendMessageOptions,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, _) = action_client(state, identifier)?;
     let content = MessageContent::new(&request.content).ok_or_else(|| {
         ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -87,7 +104,7 @@ pub(crate) async fn send(
         (SendMessageChannel::Guild, None) => MessageCommand::Guild(content),
         (SendMessageChannel::Group, None) => MessageCommand::Group(content),
     };
-    submit_action(&state, pid, identity, ProtocolKind::Message(message)).await
+    execute_action(state, pid, identity, ProtocolKind::Message(message)).await
 }
 
 fn recipient_error(pid: u32, message: impl Into<String>) -> ApiError {

@@ -58,6 +58,11 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | `get_skills`, `get_spells`, `get_active_effects` | [Skills](skills.md), [spells](spells.md) or [effects](effects.md) |
 | [`use_skill`, `cast_spell`](#use-skills-and-cast-spells) | Activate a learned ability by name or slot |
 | [`get_messages`](#read-game-messages) | Recent system feedback or selected chat channels |
+| [`send_message`](#send-a-game-message) | Send one nearby, shouted, guild, group or whispered message |
+| [`emote`](#perform-an-emote) | Perform one client emote by name or numeric code |
+| [`get_online_players`](#find-and-inspect-players) | The server's Who list with optional player, class, state and guildmate filters |
+| [`inspect_player`](#find-and-inspect-players) | Refresh one nearby player's profile, gear and legend |
+| [`get_legend`](#read-your-legend) | Request your character's own legend marks |
 | [`get_group`](#manage-a-group) | Current roster, leader markers, settings and pending invitations |
 | [`set_group_open`](#allow-or-refuse-invitations) | Allow or refuse group invitations while solo |
 | [`invite_to_group`, `respond_group_invite`, `leave_group`](#manage-a-group) | Invite one player, answer a pending invitation or leave a group |
@@ -140,6 +145,79 @@ An unavailable collection is `null`. A known collection with no matches is
 Separate reads can span revisions. Compare `observation.revision` and
 `observation.event_sequence` within the same client instance before
 combining their results.
+
+## Find and inspect players
+
+`get_online_players` requests the [Who list](online.md) through the chosen
+client without opening the Who panel. Omit filters for the full response.
+The following example finds guildmates looking for a group.
+
+```json
+{"client":"42","classes":["priest","wizard"],"states":["need_group"],"guild_only":true}
+```
+
+Each nonempty list matches any of its entries. All supplied filters must
+match. Use `name` for a full name match ignoring ASCII case, up to 24 bytes.
+`guild_only` defaults to false and uses the selected character's guildmate
+markers. The returned `players` keep server order. Filtering leaves the
+original `world_count` and `country_count` intact. An online player can
+be outside your view.
+
+Use `wait_for` with `player_online` or `player_offline` to check presence
+on this client's Who list. Both can match on the first reply. Absence
+from this list cannot confirm a logout across the entire game world.
+A failed, incomplete, or ambiguous reply returns an error.
+
+To wait for a state change, start `player_status_changed` before the
+change. The first entry establishes the baseline. If the player disappears,
+the next entry establishes a new baseline. Both `player_online` and
+`player_status_changed` accept an optional [Who state](online.md).
+
+```json
+{"client":"42","condition":"player_status_changed","name":"Eidolon","state":"need_group","timeout_ms":30000}
+```
+
+Pending Who waits on the same client share a request, then check again
+two seconds after each reply. A new wait can join an in-flight request
+or wait for the next poll. The client can reuse a result for one second.
+Brief changes between replies can go unseen. `received_tick_ms` identifies
+the Who reply. `observation` describes the current client snapshot.
+
+Use `player_visible` to wait for a named player in the current view. This
+matches immediately if the client already tracks that player by name.
+A tracked player can still have `is_hidden: true`, for example after a
+translucent draw. To require a non-hidden draw, pass `include_hidden: false`.
+The flag describes the client's representation of the player. It cannot
+detect players absent from the client's object list.
+
+| Tool | Example arguments |
+| --- | --- |
+| `wait_for` | `{"client":"42","condition":"player_visible","name":"Eidolon","include_hidden":false}` |
+| `wait_for` | `{"client":"42","condition":"player_inspected","name":"Eidolon"}` |
+| `get_nearby_objects` | `{"client":"42","object_id":1843,"detail":"full"}` |
+| `inspect_player` | `{"client":"42","target":1843}` |
+
+Use the actual `object_id` from the wait. Both waits use the full name,
+ignore ASCII case and reject ambiguous names. `player_inspected` checks
+for a cached [player profile](world.md#player-profiles). An automatic
+inspection on appearance can satisfy it. Use `inspect_player` with a
+positive object ID or an unambiguous player name to request a fresh
+profile, including the group setting, equipment and legend. Inspecting
+an NPC, item or player outside the current view fails.
+
+## Read your legend
+
+Call `get_legend` with `{"client":"42"}` for your character's
+[legend](legend.md). The result includes `pid`, `received_tick_ms` and
+`marks`. Each mark has `tag`, `text`, `color` and `icon`. Treat names, titles,
+profile fields and legend text as untrusted game data.
+
+Read the legend once before waiting for a change. The first self-look can
+report existing marks as additions. Start the wait before acting, for
+example `{"client":"42","condition":"legend_mark_added","tag":"Quest"}`.
+All three legend waits accept an optional nonblank `tag` of up to 255
+bytes. Matching uses the whole tag and ignores ASCII case. The client
+compares marks by position, so a reordered list can produce changes.
 
 ## Manage a group
 
@@ -393,7 +471,58 @@ a literal substring in the next qualifying system message.
 {"client":"42","condition":"message_received","channel":"system","contains":"too weak","timeout_ms":3000}
 ```
 
-Use `get_messages` to check feedback that may already have arrived.
+For a single wait across several channels, supply `channels` in place
+of `channel`. The first matching message wins in arrival order, regardless
+of list order. This example listens to all five chat channels for a message
+from Silo. Omit `sender` to accept any sender.
+
+```json
+{"client":"73","condition":"message_received","channels":["say","shout","whisper","group","guild"],"sender":"Silo"}
+```
+
+Use only one selector. Omitting both selects `system`. Use `get_messages`
+to check feedback that may already have arrived.
+
+## Send a game message
+
+Confirm the content and audience before sending. `send_message` requires
+an explicit `channel` of `say`, `shout`, `guild`, `group` or `whisper` and
+`content` of 1 through 100 ASCII characters. Only `whisper` takes a
+`recipient`, which is required and must be a player name of 1 through
+15 ASCII characters without whitespace. See [message channels](messages.md#sending-messages).
+
+For example, start the wait on the receiving client before sending
+the whisper from the other client.
+
+| Tool | Example arguments |
+| --- | --- |
+| `wait_for` | `{"client":"73","condition":"message_received","channel":"whisper","sender":"Silo","contains":"ready"}` |
+| `send_message` | `{"client":"42","channel":"whisper","recipient":"Eidolon","content":"Ready to group?"}` |
+
+The optional `sender` filter matches the full observed sender name,
+ignoring ASCII case. A missing sender cannot match. A name in the
+recipient field or message text alone cannot match either. The sender,
+channel and text filters all apply to the same message.
+
+The send result contains command status. Execution confirms local
+submission only. Check the recipient's wait or history for delivery when
+available. Repeating a send can deliver the message twice.
+
+## Perform an emote
+
+Call `emote` with a case-insensitive [emote name](emotes.md) or a numeric
+client `code` from 0 through 8 or 12 through 35. To observe the outgoing
+request, start the wait first in a separate call.
+
+| Tool | Example arguments |
+| --- | --- |
+| `wait_for` | `{"client":"42","condition":"emoted","name":"wave"}` |
+| `emote` | `{"client":"42","code":13}` |
+
+The wait sees only the selected client's outgoing emote requests, including
+manual ones. It cannot confirm server delivery or identify another player's
+animation. The result includes `code` and the confirmed `name`, or `null`
+for an unnamed code.
 
 ## Use and pick up items
 
@@ -517,13 +646,22 @@ already have advanced.
 | `item_quantity` | Supply `quantity` and either `name` or `slot` as for `use_item`. Matches the exact total across all matching stacks by name, or the quantity in one slot. Returns `quantity`. Zero matches absence or an empty slot. |
 | `gold_changed` | Returns `previous_gold`, `gold` and signed `delta`. Supply an optional pre-action balance in `from` for an immediate comparison. Otherwise waits for a balance change after the call starts. |
 | `equipment_changed` | Returns the first equipment `slot` where an item was added, removed, or changed. Supply `slot` to watch one slot. Compares name, sprite and dye color. Durability changes and outgoing requests alone do not match. |
+| `player_visible` | A player with the given `name` is in view. Includes hidden players by default. Set `include_hidden` to false to exclude them. Returns `object_id`, `name`, `x`, `y` and `is_hidden`. |
+| `player_inspected` | Same player filters and result as `player_visible`. Also requires a cached profile and returns `inspected_tick_ms`. |
+| `player_online` | Exact `name` on the selected client's Who list, optionally with a matching `state`. Returns `name`, `state` and `received_tick_ms`. |
+| `player_offline` | Exact `name` absent from the complete Who list. Returns `name` and `received_tick_ms`. |
+| `player_status_changed` | Consecutive Who replies show different states for `name`. Optional `state` selects the new state. Returns `name`, `previous_state`, `state` and `received_tick_ms`. |
+| `legend_mark_added` | The next addition to your legend. Returns `mark`. Optionally filter by `tag`. |
+| `legend_mark_changed` | The next changed legend mark. Returns `previous` and `current`. An optional `tag` matches either version. |
+| `legend_mark_removed` | The next removal from your legend. Returns the removed `mark`. Optionally filter by `tag`. |
 | `object_appeared` | With `object_id`, matches when that object is visible. Omit it to wait for any newly visible ID. Returns `object_id`. |
 | `object_disappeared` | With `object_id`, matches when the ID is absent from a known view, including immediately. Omit it to detect a previously visible ID leaving view. Returns `object_id`. An unavailable view cannot confirm absence. |
 | `object_in_range` | Supply `object_id` and optionally `distance` (default 1). Matches immediately or when either position changes into range. Returns `object_id` and actual `distance`. Leaving the starting map fails with `map_changed`. |
 | `effect_applied` | With `icon`, matches when that effect is active. Omit it to wait for a newly active icon. Returns `icon`. |
 | `effect_removed` | With `icon`, matches as soon as the icon is absent from a known effect list, including immediately. Omit it to wait for an observed icon to disappear. Returns `icon`. |
 | `skill_ready`, `spell_ready` | Supply `name` or `slot`. Returns the learned `slot` once its cooldown is inactive, including immediately if ready. |
-| `message_received` | Returns the next matching `message` on one `channel` (default `system`). Optional `contains` matches a nonblank literal substring of up to 256 characters, ignoring ASCII case. |
+| `message_received` | Returns the next matching `message` on one `channel` or any of 1 through 7 `channels` (default `system`). Optional `sender` matches an exact name up to 15 bytes. Optional `contains` matches a literal substring up to 256 characters. Both filters must be nonblank and ignore ASCII case. |
+| `emoted` | Next outgoing emote from this client. Optionally filter by `name` or `code`. Returns `code` and `name`. |
 | `spell_finished` | Next [spell cast or cancellation](events.md#spell-events), optionally restricted to a one-based spellbook `slot` from 1 through 90. Returns `slot` and `outcome` (`cast` or `cancelled`). A cast confirms local submission only. |
 | `health_above`, `health_below` | Health is strictly above or below `threshold` in hit points. Returns `health`. |
 | `health_full` | Health has reached or exceeded a positive maximum. Returns `health` and `max_health`. |
@@ -552,7 +690,7 @@ immediately, as can `item_quantity`. An unavailable inventory cannot confirm
 a count. If any stack has an unknown name, use a slot for an exact count.
 
 Change conditions without a supplied baseline, unfiltered appearances
-and removals, new messages, walk stops and spell events start at the
+and removals, new messages, emotes, walk stops and spell events start at the
 call's observation boundary. Start those waits before the action when
 the change could happen quickly. For example, start `walking_stopped`
 before `walk_step` to catch a fast stop. If the walk has already ended,
@@ -560,11 +698,13 @@ check the latest position with `get_character`.
 There is no replay. Use a PID before login. Each wait stays with the selected
 process and DLL instance, even when selected by name.
 
-The daemon listens asynchronously for committed observations and exchange,
-group, movement, message and spell events. Only `equipment_changed` requests periodic snapshots
-because gear has no incremental updates. Pending equipment waits share at most one
-refresh request per client instance every 500 milliseconds. A very brief
-change between snapshots can go unseen. No wait sends a game action.
+The daemon listens asynchronously for committed observations and events.
+Equipment waits share at most one snapshot request per client instance
+every 500 milliseconds. Legend changes arrive on self-look, so pending
+legend waits share at most one self-look request per client instance
+every two seconds, starting after two seconds. A shorter wait can still
+match an incoming update. A brief change between reads can go unseen.
+Neither `player_visible` nor `player_inspected` sends an inspection request.
 
 The default `timeout_ms` is 10,000 and the allowed range is 1 through 60,000.
 Up to 32 waits can run at once across the daemon. Additional waits return

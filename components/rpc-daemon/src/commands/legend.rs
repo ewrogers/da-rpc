@@ -53,16 +53,20 @@ pub(crate) async fn legend(
     State(state): State<ApiState>,
     Path(identifier): Path<String>,
 ) -> Result<Json<LegendSnapshot>, ApiError> {
-    let (pid, identity, _) = action_client(&state, &identifier)?;
-    let (status, marks) = request(&state, pid, identity).await?;
-    Ok(Json(LegendSnapshot {
+    read(&state, &identifier).await.map(Json)
+}
+
+pub(crate) async fn read(state: &ApiState, identifier: &str) -> Result<LegendSnapshot, ApiError> {
+    let (pid, identity, _) = action_client(state, identifier)?;
+    let (status, marks) = request(state, pid, identity).await?;
+    Ok(LegendSnapshot {
         pid,
         received_tick_ms: status.completed_tick_ms.unwrap_or(status.enqueued_tick_ms),
         marks: marks.into_iter().map(LegendMark::from).collect(),
-    }))
+    })
 }
 
-pub(super) async fn request(
+pub(crate) async fn request(
     state: &ApiState,
     pid: u32,
     identity: ClientIdentity,

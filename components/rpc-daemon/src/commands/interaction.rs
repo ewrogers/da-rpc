@@ -60,14 +60,31 @@ pub(crate) struct UnequipOptions {
     slot: EquipmentSlotName,
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline, extend("not" = {"required":["code","name"]}))]
 pub(crate) struct EmoteOptions {
-    /// Select any emote exposed by the client UI by its numeric request code.
+    /// Numeric client emote code, 0 through 8 or 12 through 35.
+    #[schemars(range(min = 0, max = 35), extend("not" = {"enum":[9,10,11]}))]
     code: Option<u8>,
     /// Select a confirmed emote by its case-insensitive player-facing name.
     #[schema(example = "wave")]
     name: Option<String>,
+}
+
+impl EmoteOptions {
+    pub(crate) fn selected_code(&self) -> Result<Option<u8>, &'static str> {
+        match (self.code, self.name.as_deref()) {
+            (Some(_), Some(_)) => Err("provide exactly one of code or name"),
+            (Some(code), None) if !is_client_emote_code(code) => {
+                Err("code is not an emote exposed by the client UI")
+            }
+            (None, Some(name)) => emote_code(name)
+                .map(Some)
+                .ok_or("the emote name is not recognized"),
+            (code, None) => Ok(code),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -319,23 +336,22 @@ pub(crate) async fn emote(
     request: Result<Json<EmoteOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, _) = action_client(&state, &identifier)?;
-    if request.code.is_some() == request.name.is_some() {
-        return Err(bad_request(pid, "provide exactly one of code or name"));
-    }
-    let code = if let Some(code) = request.code {
-        code
-    } else {
-        emote_code(request.name.as_deref().unwrap_or_default())
-            .ok_or_else(|| bad_request(pid, "the emote name is not recognized"))?
-    };
-    if !is_client_emote_code(code) {
-        return Err(bad_request(
-            pid,
-            "code is not an emote exposed by the client UI",
-        ));
-    }
-    submit_action(&state, pid, identity, ProtocolKind::Emote(code)).await
+    perform_emote(&state, &identifier, &request)
+        .await
+        .map(action_response)
+}
+
+pub(crate) async fn perform_emote(
+    state: &ApiState,
+    identifier: &str,
+    request: &EmoteOptions,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, _) = action_client(state, identifier)?;
+    let code = request
+        .selected_code()
+        .map_err(|message| bad_request(pid, message))?
+        .ok_or_else(|| bad_request(pid, "provide exactly one of code or name"))?;
+    execute_action(state, pid, identity, ProtocolKind::Emote(code)).await
 }
 
 pub(super) fn resolve_item<'a>(

@@ -45,7 +45,7 @@ pub use diagnostics::{
 pub use error::{DecodeError, EncodeError};
 pub use event::{
     EventPollRequest, EventPollResponse, EventPollResult, MAX_EVENT_POLL_WAIT_MS,
-    MAX_EVENTS_PER_POLL, MAX_LOOK_RESULT_TEXT_LEN,
+    MAX_EVENTS_PER_POLL, MAX_LOOK_RESULT_TEXT_LEN, MAX_MESSAGE_NAME_LEN,
 };
 pub use exchange::{MAX_EXCHANGE_ITEMS, MAX_EXCHANGE_MESSAGE_LEN, MAX_EXCHANGE_NAME_LEN};
 pub use field_map::{MAX_FIELD_MAP_DESTINATIONS, MAX_FIELD_MAP_TEXT_LEN};
@@ -66,6 +66,7 @@ pub use session::{
     EndpointRole, Handshake, HandshakePhase, MessageDirection, SequenceCounter, SequenceError,
     SessionError, negotiate_version,
 };
+pub use snapshot::objects::MAX_OBJECT_NAME_LEN;
 pub use snapshot::{
     MAX_CHARACTER_NAME_LEN, MAX_MAP_NAME_LEN, MAX_PLANNED_ROUTE_TILES, SnapshotRequest,
     SnapshotResponse, SnapshotResult, SnapshotUnavailableReason,

@@ -109,10 +109,10 @@ const DEFAULT_SERVER_PORT: u16 = 2610;
 const MAX_REQUEST_BODY: usize = 4 * 1024;
 
 #[derive(Clone, Default)]
-struct ClientLocks(Arc<Mutex<BTreeMap<RegistryClientIdentity, Weak<AsyncMutex<()>>>>>);
+struct ClientLocks<T = ()>(Arc<Mutex<BTreeMap<RegistryClientIdentity, Weak<AsyncMutex<T>>>>>);
 
-impl ClientLocks {
-    fn for_client(&self, identity: RegistryClientIdentity) -> Arc<AsyncMutex<()>> {
+impl<T: Default> ClientLocks<T> {
+    fn for_client(&self, identity: RegistryClientIdentity) -> Arc<AsyncMutex<T>> {
         let mut locks = self
             .0
             .lock()
@@ -121,7 +121,7 @@ impl ClientLocks {
         if let Some(lock) = locks.get(&identity).and_then(Weak::upgrade) {
             return lock;
         }
-        let lock = Arc::new(AsyncMutex::new(()));
+        let lock = Arc::new(AsyncMutex::new(T::default()));
         locks.insert(identity, Arc::downgrade(&lock));
         lock
     }

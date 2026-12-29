@@ -10,7 +10,7 @@ use crate::{
     stream::{EventObservation, LookResult},
 };
 use axum::http::StatusCode;
-use darpc_model::StateUpdate;
+use darpc_model::{ClientMessage, StateUpdate};
 use rmcp::{
     schemars,
     service::{RequestContext, RoleServer},
@@ -49,6 +49,78 @@ impl From<GameChannel> for MessageChannel {
 
 fn system_only() -> Vec<GameChannel> {
     vec![GameChannel::System]
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline, extend("not" = {"required":["channel","channels"]}))]
+pub(super) struct MessageFilter {
+    /// One channel. Defaults to system feedback when both selectors are omitted.
+    #[schemars(with = "GameChannel", extend("default" = "system"))]
+    channel: Option<GameChannel>,
+    /// Match any of these channels. Omit channel when using this list.
+    #[schemars(length(min = 1, max = 7))]
+    channels: Option<Vec<GameChannel>>,
+    /// Exact sender name, ignoring ASCII case. Messages without a sender cannot match this filter.
+    #[schemars(length(min = 1, max = darpc_protocol::MAX_MESSAGE_NAME_LEN))]
+    sender: Option<String>,
+    /// Optional literal substring, ignoring ASCII case.
+    #[schemars(length(min = 1, max = 256))]
+    contains: Option<String>,
+}
+
+impl MessageFilter {
+    pub(super) fn validate(&self) -> Result<(), &'static str> {
+        if self.channel.is_some() && self.channels.is_some() {
+            return Err("Use either channel or channels");
+        }
+        if self
+            .channels
+            .as_ref()
+            .is_some_and(|list| !(1..=7).contains(&list.len()))
+        {
+            return Err("Select one through seven game channels");
+        }
+        if self.sender.as_ref().is_some_and(|name| {
+            name.trim().is_empty() || name.len() > darpc_protocol::MAX_MESSAGE_NAME_LEN
+        }) {
+            return Err("Sender must be nonblank and at most 15 bytes");
+        }
+        if self
+            .contains
+            .as_ref()
+            .is_some_and(|text| text.trim().is_empty() || text.chars().count() > 256)
+        {
+            return Err("contains must be nonblank and at most 256 characters");
+        }
+        Ok(())
+    }
+
+    pub(super) fn matches(&self, message: &ClientMessage) -> bool {
+        let channel = MessageChannel::from(message.kind);
+        let selected = match &self.channels {
+            Some(list) => list
+                .iter()
+                .any(|&entry| channel == MessageChannel::from(entry)),
+            None => channel == MessageChannel::from(self.channel.unwrap_or_default()),
+        };
+        selected
+            && !message.text.trim().is_empty()
+            && self.sender.as_ref().is_none_or(|expected| {
+                message
+                    .sender
+                    .as_ref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(expected))
+            })
+            && self.contains.as_ref().is_none_or(|text| {
+                !text.is_empty()
+                    && message
+                        .text
+                        .as_bytes()
+                        .windows(text.len())
+                        .any(|part| part.eq_ignore_ascii_case(text.as_bytes()))
+            })
+    }
 }
 
 const fn default_count() -> usize {

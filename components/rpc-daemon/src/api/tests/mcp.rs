@@ -16,6 +16,7 @@ mod inventory;
 mod navigation;
 mod nearby;
 mod observations;
+mod social;
 
 fn enabled(state: ApiState) -> Router {
     router_with_shutdown(state, Shutdown::new(), true)
@@ -171,6 +172,9 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_messages",
         "get_group",
         "get_exchange",
+        "get_online_players",
+        "inspect_player",
+        "get_legend",
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], true);
     }
@@ -195,6 +199,8 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "start_exchange",
         "add_to_exchange",
         "respond_exchange",
+        "send_message",
+        "emote",
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], false);
     }
@@ -225,7 +231,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 36);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 45);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -344,6 +350,78 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         condition("message_received")["properties"]["channel"]["default"],
         "system"
     );
+    assert_eq!(
+        condition("message_received")["properties"]["sender"]["maxLength"],
+        15
+    );
+    let online = &find("get_online_players")["inputSchema"];
+    let message = condition("message_received");
+    assert_eq!(message["not"]["required"], json!(["channel", "channels"]));
+    assert_eq!(message["properties"]["channels"]["minItems"], 1);
+    assert_eq!(message["properties"]["channels"]["maxItems"], 7);
+    assert_eq!(
+        message["properties"]["channels"]["items"],
+        messages["channels"]["items"]
+    );
+    assert_eq!(
+        find("emote")["inputSchema"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        condition("emoted")["not"]["required"],
+        json!(["code", "name"])
+    );
+    for name in ["player_online", "player_offline", "player_status_changed"] {
+        let query = condition(name);
+        assert_eq!(query["properties"]["name"]["maxLength"], 24);
+        assert!(
+            query["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("name"))
+        );
+        assert_eq!(
+            query["properties"]["state"].is_object(),
+            name != "player_offline"
+        );
+    }
+    assert_eq!(
+        online["properties"]["guild_only"]["default"], false,
+        "{online}"
+    );
+    assert_eq!(online["properties"]["classes"]["minItems"], 1);
+    assert_eq!(online["properties"]["states"]["minItems"], 1);
+    assert_eq!(online["required"], json!(["client"]));
+    assert_eq!(online["additionalProperties"], false);
+    let send = &find("send_message");
+    assert_eq!(send["annotations"]["idempotentHint"], false);
+    assert_eq!(send["annotations"]["destructiveHint"], true);
+    let input = &send["inputSchema"];
+    assert_eq!(input["additionalProperties"], false, "{input}");
+    assert_eq!(input["properties"]["content"]["maxLength"], 100);
+    assert_eq!(input["properties"]["recipient"]["maxLength"], 15);
+    assert_eq!(input["if"]["properties"]["channel"]["const"], "whisper");
+    assert_eq!(input["then"]["required"], json!(["recipient"]));
+    for name in ["player_visible", "player_inspected"] {
+        let query = condition(name);
+        assert_eq!(query["properties"]["include_hidden"]["default"], true);
+        assert!(
+            query["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("name"))
+        );
+    }
+    for name in [
+        "legend_mark_added",
+        "legend_mark_changed",
+        "legend_mark_removed",
+    ] {
+        assert_eq!(condition(name)["properties"]["tag"]["maxLength"], 255);
+    }
     assert_eq!(
         find("look_at")["inputSchema"]["dependentRequired"]["x"],
         json!(["y"])

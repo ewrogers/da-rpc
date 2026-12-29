@@ -1,6 +1,7 @@
 use super::*;
 use axum::extract::{Query, rejection::QueryRejection};
 use darpc_model::{CharacterClass as ModelClass, UserState as ModelUserState, WhoList as ModelWho};
+use rmcp::schemars;
 use std::{str::FromStr, time::Instant};
 use utoipa::IntoParams;
 
@@ -38,8 +39,11 @@ pub(crate) struct WhoPlayer {
     is_guildmate: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub(crate) enum WhoClass {
     Peasant,
     Warrior,
@@ -50,8 +54,11 @@ pub(crate) enum WhoClass {
     Unknown,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub(crate) enum UserState {
     Awake,
     DoNotDisturb,
@@ -95,19 +102,62 @@ pub(crate) async fn who(
             None,
         )
     })?;
-    let classes = parse_classes(query.classes.as_deref())?;
-    let (pid, identity, _) = action_client(&state, &identifier)?;
-    let (status, list) = request(&state, pid, identity).await?;
-    Ok(Json(WhoList::from_model(
+    let filters = Filters {
+        classes: parse_classes(query.classes.as_deref())?,
+        guild_only: query.guild_only,
+        ..Filters::default()
+    };
+    online(&state, &identifier, &filters).await.map(Json)
+}
+
+#[derive(Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
+pub(crate) struct Filters {
+    /// Exact player name, ignoring ASCII case.
+    #[schemars(length(min = 1, max = darpc_protocol::MAX_WHO_NAME_LEN))]
+    name: Option<String>,
+    /// Match any listed class.
+    #[schemars(length(min = 1))]
+    classes: Option<Vec<WhoClass>>,
+    /// Match any listed player state.
+    #[schemars(length(min = 1))]
+    states: Option<Vec<UserState>>,
+    /// Only players marked as guildmates by this client.
+    #[serde(default)]
+    guild_only: bool,
+}
+
+pub(crate) async fn online(
+    state: &ApiState,
+    identifier: &str,
+    filters: &Filters,
+) -> Result<WhoList, ApiError> {
+    if filters
+        .name
+        .as_ref()
+        .is_some_and(|name| name.trim().is_empty() || name.len() > darpc_protocol::MAX_WHO_NAME_LEN)
+        || filters.classes.as_ref().is_some_and(Vec::is_empty)
+        || filters.states.as_ref().is_some_and(Vec::is_empty)
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_who_query",
+            "Use a nonblank name up to 24 bytes and nonempty class and state lists",
+            None,
+        ));
+    }
+    let (pid, identity, _) = action_client(state, identifier)?;
+    let (status, list) = request(state, pid, identity).await?;
+    Ok(WhoList::from_model(
         pid,
         status.completed_tick_ms.unwrap_or(status.enqueued_tick_ms),
         list,
-        classes.as_deref(),
-        query.guild_only,
-    )))
+        filters,
+    ))
 }
 
-async fn request(
+pub(crate) async fn request(
     state: &ApiState,
     pid: u32,
     identity: ClientIdentity,
@@ -241,13 +291,7 @@ fn who_timeout(pid: u32) -> ApiError {
 }
 
 impl WhoList {
-    fn from_model(
-        pid: u32,
-        received_tick_ms: u32,
-        model: ModelWho,
-        classes: Option<&[WhoClass]>,
-        guild_only: bool,
-    ) -> Self {
+    fn from_model(pid: u32, received_tick_ms: u32, model: ModelWho, filters: &Filters) -> Self {
         Self {
             pid,
             received_tick_ms,
@@ -256,12 +300,22 @@ impl WhoList {
             players: model
                 .players
                 .into_iter()
-                .filter(|player| {
-                    (!guild_only || player.is_guildmate)
-                        && classes
-                            .is_none_or(|classes| classes.contains(&WhoClass::from(player.class)))
-                })
                 .map(WhoPlayer::from)
+                .filter(|player| {
+                    (!filters.guild_only || player.is_guildmate)
+                        && filters
+                            .name
+                            .as_ref()
+                            .is_none_or(|name| name.eq_ignore_ascii_case(&player.name))
+                        && filters
+                            .classes
+                            .as_ref()
+                            .is_none_or(|classes| classes.contains(&player.class))
+                        && filters
+                            .states
+                            .as_ref()
+                            .is_none_or(|states| states.contains(&player.state))
+                })
                 .collect(),
         }
     }
@@ -363,8 +417,11 @@ mod tests {
                     player("Third", ModelClass::Warrior, true),
                 ],
             },
-            Some(&[WhoClass::Warrior]),
-            true,
+            &Filters {
+                classes: Some(vec![WhoClass::Warrior]),
+                guild_only: true,
+                ..Filters::default()
+            },
         );
         assert_eq!(
             list.players

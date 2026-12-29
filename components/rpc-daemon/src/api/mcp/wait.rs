@@ -12,8 +12,8 @@ pub(super) use online::WhoSample;
 pub(super) use refresh::Refreshes;
 
 use super::{
-    ApiError, Destination, ItemSelector, Server, feedback, inventory, movement, navigation,
-    snapshot,
+    ApiError, Destination, ItemSelector, Panel, Server, feedback, inventory, movement, navigation,
+    slots, snapshot,
 };
 use crate::{
     action_source::ActionSource,
@@ -51,7 +51,11 @@ const fn default_timeout_ms() -> u32 {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-#[schemars(extend("unevaluatedProperties" = false))]
+#[schemars(extend(
+    "unevaluatedProperties" = false,
+    "if" = {"required":["panel"], "properties":{"panel":{"const":"inventory"}}},
+    "then" = {"properties":{"slot":{"maximum":darpc_protocol::MAX_ITEM_SLOT}}}
+))]
 pub(super) struct WaitFor {
     /// PID as a string, or a unique connected in-game character name.
     client: String,
@@ -132,6 +136,26 @@ enum Condition {
     MapChanged {},
     /// The contents of the observed inventory change.
     InventoryChanged {},
+    /// The specified slot changes occupant or stack quantity after the wait starts.
+    SlotChanged {
+        panel: Panel,
+        #[schemars(range(min = 1, max = darpc_protocol::MAX_SKILL_SLOT))]
+        slot: u8,
+    },
+    /// The specified slot holds this exact name, ignoring ASCII case. Can match immediately.
+    SlotContains {
+        panel: Panel,
+        #[schemars(range(min = 1, max = darpc_protocol::MAX_SKILL_SLOT))]
+        slot: u8,
+        #[schemars(length(min = 1, max = 128))]
+        name: String,
+    },
+    /// The specified slot is empty in an available panel. Can match immediately.
+    SlotEmpty {
+        panel: Panel,
+        #[schemars(range(min = 1, max = darpc_protocol::MAX_SKILL_SLOT))]
+        slot: u8,
+    },
     /// A new ground item enters view. An explicit object_id can match immediately.
     GroundItemAppeared(ground::Filter),
     /// A matching ground item leaves view after this wait starts.
@@ -289,6 +313,22 @@ enum Outcome {
         map_id: u32,
     },
     InventoryChanged,
+    SlotChanged {
+        panel: Panel,
+        slot: u8,
+        previous: Option<slots::Entry>,
+        current: Option<slots::Entry>,
+    },
+    SlotContains {
+        panel: Panel,
+        slot: u8,
+        #[serde(flatten)]
+        entry: slots::Entry,
+    },
+    SlotEmpty {
+        panel: Panel,
+        slot: u8,
+    },
     GroundItemAppeared(ground::Item),
     GroundItemDisappeared(ground::Item),
     PickupFailed {
@@ -458,6 +498,16 @@ impl Condition {
             Self::HealthBelow { threshold: 0 } | Self::ManaBelow { threshold: 0 } => {
                 Err(invalid("threshold must be positive"))
             }
+            Self::SlotChanged { panel, slot }
+            | Self::SlotEmpty { panel, slot }
+            | Self::SlotContains { panel, slot, .. }
+                if !(1..=panel.capacity()).contains(&slot) =>
+            {
+                Err(invalid("Slot is outside the selected panel"))
+            }
+            Self::SlotContains { ref name, .. } if name.trim().is_empty() || name.len() > 128 => {
+                Err(invalid("Slot name must be nonblank and at most 128 bytes"))
+            }
             Self::ItemQuantity(ref query) => match &query.item {
                 ItemSelector::Slot { slot } if ItemSlot::new(*slot).is_none() => {
                     Err(invalid("Invalid inventory slot"))
@@ -594,6 +644,43 @@ impl Condition {
                 let after = character?.inventory.as_ref()?;
                 (before != after).then_some(Outcome::InventoryChanged)
             }
+            Self::SlotChanged { panel, slot } => {
+                let prior = prior?;
+                if prior.id.is_none()
+                    || prior.name != character?.name
+                    || previous?.world_generation != current.world_generation
+                {
+                    return None;
+                }
+                let before = panel.view(prior)?.at(slot);
+                let after = panel.view(character?)?.at(slot);
+                (before != after).then(|| Outcome::SlotChanged {
+                    panel,
+                    slot,
+                    previous: before.map(Into::into),
+                    current: after.map(Into::into),
+                })
+            }
+            Self::SlotContains {
+                panel,
+                slot,
+                ref name,
+            } => {
+                let entry = panel.view(character?)?.at(slot)?;
+                entry
+                    .name?
+                    .eq_ignore_ascii_case(name)
+                    .then(|| Outcome::SlotContains {
+                        panel,
+                        slot,
+                        entry: entry.into(),
+                    })
+            }
+            Self::SlotEmpty { panel, slot } => panel
+                .view(character?)?
+                .at(slot)
+                .is_none()
+                .then_some(Outcome::SlotEmpty { panel, slot }),
             Self::GroundItemAppeared(ref filter) if previous.is_none() => filter.initial(current),
             Self::ItemQuantity(ref query) => {
                 let quantity = query.item.quantity(character?.inventory.as_deref()?)?;

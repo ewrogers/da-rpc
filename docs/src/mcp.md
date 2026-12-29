@@ -54,6 +54,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`wait_for`](#wait-for-a-condition) | Wait for a condition with an optional deadline in milliseconds |
 | `get_character` | [Status](status.md), map, position and route |
 | `get_inventory`, `get_equipment` | [Inventory](inventory.md) or [equipment](equipment.md) |
+| [`get_slot_layout`](#organize-slots) | Occupied and empty inventory, skill or spell slots |
+| [`swap_items`, `swap_skills`, `swap_spells`](#organize-slots) | Swap two entries in a panel or move one to an empty slot |
 | [`use_item`, `unequip`, `pickup_item`](#use-and-pick-up-items) | Use or equip an inventory item, remove gear, or pick up an item at a tile |
 | [`drop_item`, `drop_gold`](#drop-or-give-items-and-gold) | Drop one stack quantity or a gold amount at an explicit tile |
 | [`give_item`, `give_gold`](#drop-or-give-items-and-gold) | Give an item or gold to a visible player, monster or NPC |
@@ -528,6 +530,54 @@ manual ones. It cannot confirm server delivery or identify another player's
 animation. The result includes `code` and the confirmed `name`, or `null`
 for an unnamed code.
 
+## Organize slots
+
+Call `get_slot_layout` to see one panel in slot order. The `panel` value
+defaults to `inventory` (slots 1 through 59, excluding gold). Use `skills`
+or `spells` for slots 1 through 90. The result includes `observation`,
+`panel`, `capacity`, an `occupied` list of entries and an `empty` list of
+slot numbers. Each occupied entry has `slot` and `name`. Items also have
+`quantity`. An unnamed entry still occupies its slot. An unavailable panel
+returns an error.
+
+| Tool | Example arguments |
+| --- | --- |
+| `get_slot_layout` | `{"client":"42","panel":"spells"}` |
+| `swap_items` | `{"client":"42","source":{"name":"Red Potion"},"destination":{"slot":12}}` |
+| `swap_skills` | `{"client":"42","source":{"slot":5},"destination":{"name":"Assail"}}` |
+| `swap_spells` | `{"client":"42","source":{"name":"Mist"},"destination":{"slot":9}}` |
+
+Each selector takes exactly one of `slot` or `name`. Names match in full
+ignoring ASCII case. Use slot numbers for duplicate names. The source
+must be occupied and the two slots must differ. A numbered destination
+can be empty. Moving an item moves its entire stack.
+
+The daemon checks the selected character, both slots and any name matches
+again on a fresh snapshot before submitting a swap. On `stale_slots`,
+read the layout again. An executed command confirms local submission.
+Repeating a swap can undo it, so verify both slots before retrying.
+
+### Verify a slot change
+
+Supply both `panel` and `slot` for each slot wait. To move Mist from slot 1
+to an empty slot 9, first read the spell layout, then start the first wait
+below before calling `swap_spells`. The other two waits can also verify the
+result after the action.
+
+| Check | Arguments for `wait_for` |
+| --- | --- |
+| Slot 9 changes | `{"client":"42","condition":"slot_changed","panel":"spells","slot":9}` |
+| Mist occupies slot 9 | `{"client":"42","condition":"slot_contains","panel":"spells","slot":9,"name":"Mist"}` |
+| Slot 1 is empty | `{"client":"42","condition":"slot_empty","panel":"spells","slot":1}` |
+
+All three results include `panel` and `slot`. A change returns `previous`
+and `current`, with `null` for an empty slot. Each occupant has a nullable
+name and either `quantity`, `sprite` and `dye_color` for items or `icon` for
+abilities. Only changes to occupancy or these fields count. Cooldowns,
+training progress and durability wear are ignored. The daemon compares
+committed observations after applying each batch. An unavailable panel
+cannot confirm an empty slot or establish a change.
+
 ## Use and pick up items
 
 Read `get_inventory` before using an item. Pass either its one-based `slot`
@@ -767,6 +817,9 @@ already have advanced.
 | `exchange_cancelled` | The next cancelled exchange. Includes the server `message`. |
 | `map_changed` | A known starting map ID changes. Returns `previous_map_id` and `map_id`. |
 | `inventory_changed` | The contents of two successive available inventory observations differ. Each batched update is compared as a whole. |
+| `slot_changed` | Next [change to a slot](#verify-a-slot-change) in the given `panel`. Includes stack quantity changes. |
+| `slot_contains` | A specified `panel` and `slot` hold the exact `name`, ignoring ASCII case. Returns the occupant fields and can match immediately. |
+| `slot_empty` | A specified `panel` and `slot` are known to be empty. Can match immediately. |
 | `ground_item_appeared` | A [new ground item](#watch-a-ground-item) enters view. An explicit `object_id` can also match an item already visible. |
 | `ground_item_disappeared` | A matching ground item leaves a known view after the wait begins. Returns its last observed details. |
 | `pickup_failed` | Next correlated carry-limit rejection. Optionally filter by item `name` or the attempted tile. |
@@ -940,6 +993,12 @@ equipment on a character with inventory space, read `get_equipment`, start
 a slot-specific wait, and remove a piece of gear you can equip again. Verify
 that the slot clears and the item appears in inventory. Use its new inventory
 slot to equip it again and confirm the original gear is back.
+
+To test slot organization on a client you control, choose an occupied
+source and an empty destination in each panel. Record the original layout.
+Move one entry, verify both slots using the [slot waits](#verify-a-slot-change),
+then move it back by slot number and confirm the original layout. Compare
+the occupied and empty lists without the observation metadata.
 
 To test drops on a client you control, use an empty tile at your feet
 and an amount you can afford to lose. Record the initial balance, start

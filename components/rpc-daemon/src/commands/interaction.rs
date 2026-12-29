@@ -261,23 +261,8 @@ pub(crate) async fn swap_items(
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
     let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let inventory = snapshot
-        .character
-        .as_ref()
-        .and_then(|character| character.inventory.as_deref())
-        .ok_or_else(|| conflict(pid, "inventory is unavailable"))?;
-    let (source, destination) =
-        resolve_slot_swap(pid, inventory, &request, "inventory", MAX_ITEM_SLOT)?;
-    submit_action(
-        &state,
-        pid,
-        identity,
-        ProtocolKind::SwapSlots(SlotSwap::Inventory {
-            source: item_slot(pid, source)?,
-            destination: item_slot(pid, destination)?,
-        }),
-    )
-    .await
+    let swap = slots::Panel::Inventory.resolve(pid, &snapshot, &request)?;
+    submit_action(&state, pid, identity, ProtocolKind::SwapSlots(swap)).await
 }
 
 #[utoipa::path(post, path = "/clients/{client}/items/pickup", params(("client" = String, Path)), request_body = PickupItemOptions, responses((status = 200, body = CommandStatus), (status = 202, body = CommandStatus), (status = 400, body = crate::api::ErrorState), (status = 409, body = crate::api::ErrorState)))]

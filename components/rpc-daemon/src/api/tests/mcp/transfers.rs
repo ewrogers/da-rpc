@@ -74,25 +74,6 @@ async fn transfers_refresh_once_and_submit_the_requested_amount_and_target() {
     }
 }
 
-async fn rejected(snapshot: ModelClientSnapshot, name: &str, mut args: Value) {
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let app = enabled(state_with_snapshot(snapshot).with_command_sender(sender));
-    args["client"] = json!("42");
-    if name == "wait_for" {
-        args["timeout_ms"] = json!(30);
-    }
-    let reply = rpc(&app, "tools/call", json!({"name":name,"arguments":args})).await;
-    assert!(
-        reply["error"].is_object() || reply["result"]["isError"] == true,
-        "{args}: {reply}"
-    );
-    assert_ne!(
-        reply["result"]["structuredContent"]["error"]["code"], "wait_timeout",
-        "{args}"
-    );
-    assert!(receiver.try_recv().is_err(), "{args}");
-}
-
 #[tokio::test]
 async fn invalid_transfers_do_not_request_a_refresh_or_send_a_command() {
     for (tool, args) in [

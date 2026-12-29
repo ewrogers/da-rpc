@@ -6,6 +6,7 @@ mod feedback;
 mod inventory;
 mod navigation;
 mod nearby;
+mod slots;
 mod snapshot;
 mod wait;
 
@@ -16,7 +17,7 @@ use super::{
 use crate::commands::{
     self, ActionDirection, CommandStatus, Destination, WalkDestinationOptions, WalkOptions,
     ability, dialog, exchange::checked as exchange, field_map, group, interaction, legend, message,
-    message_dialog, movement, player, who,
+    message_dialog, movement, player, slots::Panel, who,
 };
 use bulletin::{CloseBulletin, GetBulletin, NavigateBulletin, OpenBulletin};
 use feedback::{GetMessages, LookAt};
@@ -36,6 +37,7 @@ use rmcp::{
     },
 };
 use serde::{Deserialize, Serialize};
+use slots::{GetSlotLayout, Swap};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use wait::WaitFor;
@@ -434,6 +436,48 @@ impl Server {
             snapshot::resolve(&self.state, &arg.client)
                 .map(|(identity, current)| Inventory::from_model(identity.pid, &current)),
         )
+    }
+
+    /// List occupied and empty one-based slots in inventory (default), skills or spells.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_slot_layout(&self, Parameters(arg): Parameters<GetSlotLayout>) -> ToolResult {
+        result(slots::read(&self.state, arg))
+    }
+
+    /// Swap two inventory slots or move an item to an empty slot (1 through 59).
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false
+    ))]
+    async fn swap_items(&self, Parameters(arg): Parameters<Swap<ItemSelector>>) -> ToolResult {
+        command(arg.submit(&self.state, Panel::Inventory).await)
+    }
+
+    /// Swap two skill slots or move a learned skill to an empty slot (1 through 90).
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false
+    ))]
+    async fn swap_skills(
+        &self,
+        Parameters(arg): Parameters<Swap<ability::AbilitySelector>>,
+    ) -> ToolResult {
+        command(arg.submit(&self.state, Panel::Skills).await)
+    }
+
+    /// Swap two spell slots or move a learned spell to an empty slot (1 through 90).
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false
+    ))]
+    async fn swap_spells(
+        &self,
+        Parameters(arg): Parameters<Swap<ability::AbilitySelector>>,
+    ) -> ToolResult {
+        command(arg.submit(&self.state, Panel::Spells).await)
     }
 
     /// Read currently equipped items.

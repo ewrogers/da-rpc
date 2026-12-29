@@ -17,6 +17,7 @@ mod inventory;
 mod navigation;
 mod nearby;
 mod observations;
+mod slots;
 mod social;
 mod transfers;
 
@@ -71,6 +72,25 @@ fn accepted(kind: CommandKind) -> CommandReply {
         main_thread_id: None,
         failure: None,
     }))
+}
+
+async fn rejected(snapshot: ModelClientSnapshot, name: &str, mut args: Value) {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let app = enabled(state_with_snapshot(snapshot).with_command_sender(sender));
+    args["client"] = json!("42");
+    if name == "wait_for" {
+        args["timeout_ms"] = json!(30);
+    }
+    let reply = rpc(&app, "tools/call", json!({"name":name,"arguments":args})).await;
+    assert!(
+        reply["error"].is_object() || reply["result"]["isError"] == true,
+        "{args}: {reply}"
+    );
+    assert_ne!(
+        reply["result"]["structuredContent"]["error"]["code"], "wait_timeout",
+        "{args}"
+    );
+    assert!(receiver.try_recv().is_err(), "{args}");
 }
 
 async fn routed(
@@ -167,6 +187,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     let tools = list["result"]["tools"].as_array().unwrap();
     let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
     for name in [
+        "get_slot_layout",
         "get_snapshot",
         "get_nearby_objects",
         "wait_for",
@@ -185,6 +206,9 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "interact",
         "respond_dialog",
         "dismiss_dialog",
+        "swap_items",
+        "swap_skills",
+        "swap_spells",
         "use_item",
         "unequip",
         "pickup_item",
@@ -209,6 +233,37 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "close_bulletin",
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], false);
+    }
+    assert_eq!(
+        find("get_slot_layout")["inputSchema"]["properties"]["panel"]["default"],
+        "inventory"
+    );
+    for (tool, capacity) in [("swap_items", 59), ("swap_skills", 90), ("swap_spells", 90)] {
+        let swap = find(tool);
+        assert_eq!(swap["annotations"]["idempotentHint"], false);
+        let schema = &swap["inputSchema"];
+        assert_eq!(schema["additionalProperties"], false);
+        for endpoint in ["source", "destination"] {
+            let field = &schema["properties"][endpoint];
+            let selector = match field["$ref"].as_str() {
+                Some(path) => schema.pointer(path.strip_prefix('#').unwrap()).unwrap(),
+                None => field,
+            };
+            let choices = selector["anyOf"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{schema}"));
+            assert!(
+                choices
+                    .iter()
+                    .any(|choice| choice["properties"]["slot"]["maximum"] == capacity),
+                "{schema}"
+            );
+            assert!(
+                choices
+                    .iter()
+                    .any(|choice| choice["properties"]["name"]["type"] == "string")
+            );
+        }
     }
     for name in ["drop_item", "drop_gold", "give_item", "give_gold"] {
         let tool = find(name);
@@ -255,7 +310,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 51);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 54);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -285,6 +340,17 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         find("select_field_map")["inputSchema"]["properties"]["revision"]["minimum"],
         1
     );
+    assert_eq!(wait["if"]["properties"]["panel"]["const"], "inventory");
+    assert_eq!(wait["then"]["properties"]["slot"]["maximum"], 59);
+    for name in ["slot_changed", "slot_empty", "slot_contains"] {
+        let fields = &condition(name)["properties"];
+        assert_eq!(fields["slot"]["minimum"], 1);
+        assert_eq!(
+            fields["panel"]["enum"],
+            json!(["inventory", "skills", "spells"])
+        );
+        assert_eq!(fields["name"].is_object(), name == "slot_contains");
+    }
     assert!(condition("walking_stopped")["properties"]["command_id"].is_object());
     assert!(condition("object_disappeared")["properties"]["object_id"].is_object());
     for name in [

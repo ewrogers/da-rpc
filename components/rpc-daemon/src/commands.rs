@@ -45,6 +45,7 @@ pub(crate) mod movement;
 pub(crate) mod player;
 pub(crate) mod raw;
 pub(crate) mod resync;
+pub(crate) mod slots;
 pub(crate) mod stat;
 pub(crate) mod who;
 
@@ -95,17 +96,17 @@ const MAX_SPELL_NAME_BYTES: usize = 128;
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SlotSelector {
-    /// Select an occupied slot by its one-based slot number.
-    slot: Option<u8>,
+    /// Select a one-based slot. A destination can be empty.
+    pub(crate) slot: Option<u8>,
     /// Select an occupied slot by its case-insensitive name.
-    name: Option<String>,
+    pub(crate) name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SwapSlotsOptions {
-    source: SlotSelector,
-    destination: SlotSelector,
+    pub(crate) source: SlotSelector,
+    pub(crate) destination: SlotSelector,
 }
 
 trait NamedSlot {

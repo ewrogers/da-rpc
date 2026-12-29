@@ -136,29 +136,8 @@ pub(crate) async fn swap_skills(
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
     let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let skills = snapshot
-        .character
-        .as_ref()
-        .and_then(|character| character.skillbook.as_deref())
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::CONFLICT,
-                "skillbook_unavailable",
-                "skillbook is unavailable",
-                Some(pid),
-            )
-        })?;
-    let (source, destination) = resolve_slot_swap(pid, skills, &request, "skill", MAX_SKILL_SLOT)?;
-    submit_action(
-        &state,
-        pid,
-        identity,
-        ProtocolKind::SwapSlots(SlotSwap::Skillbook {
-            source: SkillSlot::new(source).expect("validated skill slot"),
-            destination: SkillSlot::new(destination).expect("validated skill slot"),
-        }),
-    )
-    .await
+    let swap = slots::Panel::Skills.resolve(pid, &snapshot, &request)?;
+    submit_action(&state, pid, identity, ProtocolKind::SwapSlots(swap)).await
 }
 
 #[utoipa::path(
@@ -223,29 +202,8 @@ pub(crate) async fn swap_spells(
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
     let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let spells = snapshot
-        .character
-        .as_ref()
-        .and_then(|character| character.spellbook.as_deref())
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::CONFLICT,
-                "spellbook_unavailable",
-                "spellbook is unavailable",
-                Some(pid),
-            )
-        })?;
-    let (source, destination) = resolve_slot_swap(pid, spells, &request, "spell", MAX_SPELL_SLOT)?;
-    submit_action(
-        &state,
-        pid,
-        identity,
-        ProtocolKind::SwapSlots(SlotSwap::Spellbook {
-            source: SpellSlot::new(source).expect("validated spell slot"),
-            destination: SpellSlot::new(destination).expect("validated spell slot"),
-        }),
-    )
-    .await
+    let swap = slots::Panel::Spells.resolve(pid, &snapshot, &request)?;
+    submit_action(&state, pid, identity, ProtocolKind::SwapSlots(swap)).await
 }
 
 pub(crate) fn learned_skill<'a>(

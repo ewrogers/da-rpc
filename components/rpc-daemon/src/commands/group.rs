@@ -3,6 +3,9 @@ use darpc_model::WorldObject;
 use darpc_protocol::{GroupCommand, GroupInvitationAction, GroupText};
 use rmcp::schemars;
 
+mod open;
+pub(crate) use open::set_open;
+
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GroupToggleOptions {
@@ -47,27 +50,18 @@ pub(crate) async fn toggle(
         .map(|Json(request)| request.leave_open)
         .unwrap_or_else(default_leave_open);
     let (pid, identity, snapshot) = action_client(&state, &identifier)?;
+    let guard = state.begin_group_change(identity)?;
     let grouped = snapshot
         .group
         .as_ref()
         .is_some_and(|group| !group.members.is_empty());
-    let first = submit_action(
-        &state,
-        pid,
-        identity,
-        ProtocolKind::Group(GroupCommand::Toggle),
-    )
-    .await?;
-    if !grouped || !leave_open || first.1.0.state != CommandState::Executed {
-        return Ok(first);
+    let toggle = ProtocolKind::Group(GroupCommand::Toggle);
+    let mut status = execute_action(&state, pid, identity, toggle).await?;
+    if grouped && leave_open && status.state == CommandState::Executed {
+        status = execute_action(&state, pid, identity, toggle).await?;
     }
-    submit_action(
-        &state,
-        pid,
-        identity,
-        ProtocolKind::Group(GroupCommand::Toggle),
-    )
-    .await
+    open::refresh_after(&state, identity, &status, guard).await;
+    Ok(action_response(status))
 }
 
 /// Leave once, without toggling solo invitations or automatically toggling a second time.
@@ -77,6 +71,7 @@ pub(crate) async fn leave(
     confirm_disband: bool,
 ) -> Result<CommandStatus, ApiError> {
     let (pid, identity, snapshot) = action_client(state, identifier)?;
+    let _guard = state.begin_group_change(identity)?;
     let conflict = |code, message| ApiError::new(StatusCode::CONFLICT, code, message, Some(pid));
     let group = snapshot.group.as_ref().ok_or_else(|| {
         conflict(
@@ -210,6 +205,7 @@ pub(crate) async fn respond(
         return Err(bad_request(0, "invitation_id must be greater than zero"));
     }
     let (pid, identity, snapshot) = action_client(state, identifier)?;
+    let _guard = state.begin_group_change(identity)?;
     let invitation_exists = snapshot.group.as_ref().is_some_and(|group| {
         group
             .invitations

@@ -7,6 +7,8 @@ use darpc_model::{
 };
 use darpc_protocol::GroupInvitationAction;
 
+mod open;
+
 fn member(name: &str, is_leader: bool) -> GroupMember {
     GroupMember {
         name: name.into(),
@@ -267,6 +269,14 @@ async fn malformed_group_requests_and_self_invites_never_dispatch() {
     let app = enabled(state_with_snapshot(with_group(roster())).with_command_sender(sender));
     for (name, mut args) in [
         ("get_group", json!({"extra":1})),
+        ("set_group_open", json!({})),
+        ("set_group_open", json!({"open":"false"})),
+        (
+            "set_group_open",
+            json!({"open":true,"confirm_disband":true}),
+        ),
+        ("wait_for", json!({"condition":"group_open"})),
+        ("wait_for", json!({"condition":"group_open","open":0})),
         ("invite_to_group", json!({"target":"sILo"})),
         ("invite_to_group", json!({"target":0})),
         ("invite_to_group", json!({"target":3})),
@@ -328,6 +338,44 @@ async fn wait_for_group(mut args: Value, updates: Vec<GroupUpdate>) -> Value {
         vec![batch(updates.into_iter().map(StateUpdate::Group).collect())],
     )
     .await
+}
+
+#[tokio::test]
+async fn group_open_matches_either_known_setting_but_never_guesses_when_unknown() {
+    for open in [true, false] {
+        let args = json!({"client":"42","condition":"group_open","open":open,"timeout_ms":45});
+        for setting in [None, Some(!open), Some(open)] {
+            let app = enabled(state_with_snapshot(with_group(GroupState {
+                is_group_open: setting,
+                ..Default::default()
+            })));
+            let reply = call(&app, "wait_for", args.clone()).await;
+            let data = &reply["structuredContent"];
+            if setting == Some(open) {
+                assert_eq!(data["is_group_open"], open);
+                assert_eq!(data["observation"]["event_sequence"], 2);
+            } else {
+                assert_eq!(data["error"]["code"], "wait_timeout");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn group_open_catches_a_brief_confirmed_change_in_a_batch() {
+    let update = |open| GroupUpdate::SettingsChanged {
+        state: GroupState {
+            is_group_open: Some(open),
+            ..Default::default()
+        },
+    };
+    let data = wait_for_group(
+        json!({"condition":"group_open","open":false}),
+        vec![update(true), update(false), update(true)],
+    )
+    .await;
+    assert_eq!(data["is_group_open"], false);
+    assert_eq!(data["observation"]["event_sequence"], 4);
 }
 
 #[tokio::test]

@@ -7,6 +7,12 @@ fn matches_name(filter: Option<&str>, name: &str) -> bool {
     filter.is_none_or(|wanted| wanted.eq_ignore_ascii_case(name))
 }
 
+pub(super) fn setting(open: bool, group: &GroupState) -> Option<Outcome> {
+    (group.is_group_open == Some(open)).then_some(Outcome::GroupOpen {
+        is_group_open: open,
+    })
+}
+
 fn received(invitation: &GroupInvitation) -> Outcome {
     Outcome::GroupInvitationReceived {
         invitation_id: invitation.id,
@@ -42,6 +48,7 @@ pub(super) fn event(
     character_name: Option<&str>,
 ) -> Option<Outcome> {
     match (condition, update) {
+        (Condition::GroupOpen { open }, update) => setting(*open, update.state()?),
         (
             Condition::GroupInvitationReceived { inviter },
             GroupUpdate::InvitationReceived { invitation, .. },

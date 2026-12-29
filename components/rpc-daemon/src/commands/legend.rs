@@ -62,7 +62,7 @@ pub(crate) async fn legend(
     }))
 }
 
-async fn request(
+pub(super) async fn request(
     state: &ApiState,
     pid: u32,
     identity: ClientIdentity,

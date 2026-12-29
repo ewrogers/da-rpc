@@ -66,6 +66,11 @@ when the character is not grouped.
 
 ## Toggle grouping
 
+For a specific invitation setting, use the MCP tool
+[`set_group_open`](mcp.md#allow-or-refuse-invitations) while solo. It
+checks the server's current setting and skips the toggle if it already
+matches. The REST route below always requests a toggle.
+
 ```console
 curl --request POST "http://127.0.0.1:2626/clients/ZiLo/group/toggle"
 ```
@@ -85,8 +90,19 @@ curl --request POST \
 Set `leave_open=false` to retain the game's normal single-toggle behavior,
 which leaves grouping closed. Reopening is a second ordered client command and
 only runs after the leave command executes. The response describes the last
-command submitted. Read the updated state or wait for a group event for the
-server-confirmed result.
+command submitted.
+
+After the toggle executes, the daemon requests a [self-look](legend.md#refresh-behavior)
+and captures a fresh snapshot so that `is_group_open` can update even while
+solo. If the client reuses a profile request from before the change, the
+daemon waits for the one-second cache window to expire and repeats the read
+once. It never repeats a toggle to confirm the result. Pending commands
+return immediately and the daemon checks for completion in the background.
+
+The REST response still reports local execution if confirmation fails.
+Check the updated state or wait for `group.settings_changed` before acting
+again. The MCP condition `group_open` also matches an already confirmed
+setting. A competing change for the same client can return `group_busy`.
 
 ## Invite a player
 

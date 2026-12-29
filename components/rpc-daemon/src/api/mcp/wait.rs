@@ -99,6 +99,8 @@ enum Condition {
     },
     /// The next change from grouped to solo, including leaving your own group.
     GroupDisbanded {},
+    /// Match a known invitation setting, including the current one. False means closed.
+    GroupOpen { open: bool },
     /// The map ID changes after this call starts.
     MapChanged {},
     /// The contents of the observed inventory change.
@@ -207,6 +209,9 @@ enum Outcome {
         member: GroupMember,
     },
     GroupDisbanded,
+    GroupOpen {
+        is_group_open: bool,
+    },
     MapChanged {
         previous_map_id: u32,
         map_id: u32,
@@ -402,6 +407,7 @@ impl Condition {
                     dialog_revision: page.map(|d| d.revision),
                 })
             }
+            Self::GroupOpen { open } => group::setting(open, current.group.as_ref()?),
             Self::GroupInvitationReceived { .. } | Self::GroupMemberJoined { .. } => {
                 // After the baseline, consult ordered events even when several changes
                 // landed in the same observation.
@@ -775,6 +781,7 @@ pub(super) async fn run(
             | Condition::GroupMemberJoined { .. }
             | Condition::GroupMemberLeft { .. }
             | Condition::GroupDisbanded {}
+            | Condition::GroupOpen { .. }
             | Condition::SpellFinished { .. }
             | Condition::MessageReceived { .. }
     )

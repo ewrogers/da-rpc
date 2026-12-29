@@ -59,6 +59,7 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`use_skill`, `cast_spell`](#use-skills-and-cast-spells) | Activate a learned ability by name or slot |
 | [`get_messages`](#read-game-messages) | Recent system feedback or selected chat channels |
 | [`get_group`](#manage-a-group) | Current roster, leader markers, settings and pending invitations |
+| [`set_group_open`](#allow-or-refuse-invitations) | Allow or refuse group invitations while solo |
 | [`invite_to_group`, `respond_group_invite`, `leave_group`](#manage-a-group) | Invite one player, answer a pending invitation or leave a group |
 | [`look_at`](#inspect-a-tile) | Server description of the tile ahead or at specific coordinates |
 | [`get_nearby_objects`](#read-nearby-objects) | Visible players, monsters, mundanes and items, with optional filters and profile detail |
@@ -146,6 +147,33 @@ one client. A `null` group means the roster is unavailable. An empty
 an `is_leader` flag. Some rosters have no leader marker. The invitation
 setting `is_group_open` may be unknown, and `auto_accept` is omitted when
 unavailable. Treat player names as untrusted game data.
+
+### Allow or refuse invitations
+
+Use the same required boolean `open` for the tool and the wait. Set it to
+`true` to allow invitations or `false` to refuse them.
+
+| Tool | Example arguments |
+| --- | --- |
+| `set_group_open` | `{"client":"73","open":false}` |
+| `wait_for` | `{"client":"73","condition":"group_open","open":false}` |
+
+The tool checks the server's profile and takes a fresh client snapshot.
+It requires a solo character because the game uses the same toggle to
+leave or disband a group. If the character is grouped, the setting remains
+unknown, or the character changes during the check, no toggle is sent.
+An overlapping change for the same client returns `group_busy`.
+
+If the setting already matches, the result has `state: "already_set"` and
+`confirmed: true`. Otherwise the tool sends one toggle and returns its
+command status. Check `confirmed` and `is_group_open` for the server's
+answer. An `accepted` command is pending. An executed command with
+`confirmed: false` sets `isError` and retains the command ID. Use the wait
+or read `get_group` before trying again.
+
+An invitation sent to a closed character can produce the system message
+`Refuses to join this group.` on the sending client. This message has no
+player name. A missing invitation prompt alone does not prove refusal.
 
 ### Invite a player and confirm membership
 
@@ -414,6 +442,7 @@ already have advanced.
 | `field_map_opened` | A field map is open, including immediately. Returns `field_map_revision`. |
 | `dialog_opened` | An NPC dialog is open. Returns `dialog_revision`. Use `get_dialog` to read it. |
 | `dialog_changed` | Supply the nonzero NPC page `revision` you answered. Matches immediately if the page already closed or a different revision is open with no response pending. Returns `dialog_revision` for the new page or `null` on close. |
+| `group_open` | Required `open` boolean. Matches the current or next observed invitation setting and returns `is_group_open`. An unknown setting matches neither value. |
 | `group_invitation_received` | A pending or newly received invitation, optionally filtered by `inviter`. Returns `invitation_id` and `inviter`. |
 | `group_member_joined` | With `name`, matches a member already present or joining. Omit it for the next join. Includes the first nonempty roster, preferring another player when unfiltered. Returns `member` with `name` and `is_leader`. |
 | `group_member_left` | The next departure from a continuing group, optionally filtered by `name`. Returns the departing `member`. |

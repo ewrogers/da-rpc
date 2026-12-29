@@ -98,6 +98,15 @@ const fn include_cursor_by_default() -> bool {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct SetGroupOpen {
+    /// PID as a string or character name.
+    client: String,
+    /// True to allow invitations, false to refuse them.
+    open: bool,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct InviteToGroup {
     /// PID as a string or character name.
     client: String,
@@ -446,6 +455,20 @@ impl Server {
             &arg.client,
             GroupSnapshot::from_model,
         ))
+    }
+
+    /// Set invitations while solo. Checks the server first and sends at most one toggle.
+    /// Use wait_for with group_open and the same open value to verify a pending change.
+    #[tool(annotations(
+        read_only_hint = false,
+        idempotent_hint = true,
+        destructive_hint = false
+    ))]
+    async fn set_group_open(&self, Parameters(arg): Parameters<SetGroupOpen>) -> ToolResult {
+        match group::set_open(&self.state, &arg.client, arg.open).await {
+            Ok(reply) => output(&reply, reply.is_error()),
+            Err(error) => output(error.body, true),
+        }
     }
 
     /// Invite one player by name or visible ID. Confirm membership with group_member_joined.

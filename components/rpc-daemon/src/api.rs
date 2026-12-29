@@ -108,6 +108,25 @@ const SWAGGER_THEME: &str = include_str!("../assets/swagger-ayu.css");
 const DEFAULT_SERVER_PORT: u16 = 2610;
 const MAX_REQUEST_BODY: usize = 4 * 1024;
 
+#[derive(Clone, Default)]
+struct ClientLocks(Arc<Mutex<BTreeMap<RegistryClientIdentity, Weak<AsyncMutex<()>>>>>);
+
+impl ClientLocks {
+    fn for_client(&self, identity: RegistryClientIdentity) -> Arc<AsyncMutex<()>> {
+        let mut locks = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks.retain(|_, lock| lock.strong_count() != 0);
+        if let Some(lock) = locks.get(&identity).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(AsyncMutex::new(()));
+        locks.insert(identity, Arc::downgrade(&lock));
+        lock
+    }
+}
+
 // In debug builds the generated ApiDoc and nested ClientEvent schemas alone
 // exceed the default 1 MiB Windows main stack. Both entry points build them.
 pub(crate) const OPENAPI_STACK_BYTES: usize = 4 * 1024 * 1024;
@@ -124,7 +143,8 @@ pub(crate) struct ApiState {
     spell_feedback: Arc<Mutex<SpellFeedbackTrackers>>,
     pickup_feedback: Arc<Mutex<PickupFeedbackTrackers>>,
     resyncs: Arc<Mutex<ResyncTrackers>>,
-    resync_request_locks: Arc<Mutex<BTreeMap<RegistryClientIdentity, Weak<AsyncMutex<()>>>>>,
+    resync_request_locks: ClientLocks,
+    group_request_locks: ClientLocks,
     maps_directory: Arc<RwLock<Option<PathBuf>>>,
     internal_message_sequence: Arc<AtomicU32>,
     stat_spends: Arc<Mutex<HashMap<u32, Instant>>>,
@@ -154,7 +174,8 @@ impl ApiState {
             spell_feedback: Arc::new(Mutex::new(SpellFeedbackTrackers::default())),
             pickup_feedback: Arc::new(Mutex::new(PickupFeedbackTrackers::default())),
             resyncs: Arc::new(Mutex::new(ResyncTrackers::default())),
-            resync_request_locks: Arc::new(Mutex::new(BTreeMap::new())),
+            resync_request_locks: ClientLocks::default(),
+            group_request_locks: ClientLocks::default(),
             maps_directory: Arc::new(RwLock::new(None)),
             internal_message_sequence: Arc::new(AtomicU32::new(0)),
             stat_spends: Arc::new(Mutex::new(HashMap::new())),
@@ -385,17 +406,24 @@ impl ApiState {
         &self,
         identity: RegistryClientIdentity,
     ) -> Arc<AsyncMutex<()>> {
-        let mut locks = self
-            .resync_request_locks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        locks.retain(|_, lock| lock.strong_count() != 0);
-        if let Some(lock) = locks.get(&identity).and_then(Weak::upgrade) {
-            return lock;
-        }
-        let lock = Arc::new(AsyncMutex::new(()));
-        locks.insert(identity, Arc::downgrade(&lock));
-        lock
+        self.resync_request_locks.for_client(identity)
+    }
+
+    pub(crate) fn begin_group_change(
+        &self,
+        identity: RegistryClientIdentity,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, ApiError> {
+        self.group_request_locks
+            .for_client(identity)
+            .try_lock_owned()
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::CONFLICT,
+                    "group_busy",
+                    "Another group change is in progress for this client",
+                    Some(identity.pid),
+                )
+            })
     }
 
     fn publish_internal_message(

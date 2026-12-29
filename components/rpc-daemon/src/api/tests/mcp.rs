@@ -175,6 +175,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "face_object",
         "walk_to_object",
         "select_field_map",
+        "set_group_open",
         "invite_to_group",
         "respond_group_invite",
         "leave_group",
@@ -208,7 +209,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 30);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 31);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -261,6 +262,22 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(condition(name)["properties"][field]["maxLength"], 64);
     }
     assert!(condition("group_disbanded").is_object());
+    for schema in [
+        &find("set_group_open")["inputSchema"],
+        condition("group_open"),
+    ] {
+        assert_eq!(schema["properties"]["open"]["type"], "boolean");
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("open"))
+        );
+    }
+    assert_eq!(
+        find("set_group_open")["annotations"]["idempotentHint"],
+        true
+    );
     let cast = &find("cast_spell")["inputSchema"];
     assert_eq!(
         cast["allOf"][0]["not"]["required"],

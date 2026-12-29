@@ -22,6 +22,7 @@ mod observations;
 mod slots;
 mod social;
 mod transfers;
+mod travel;
 
 fn enabled(state: ApiState) -> Router {
     router_with_shutdown(state, Shutdown::new(), true)
@@ -196,12 +197,14 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 75);
+    assert_eq!(tools.len(), 79);
     let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
     for name in [
         "get_shop_items",
         "get_bank_items",
         "get_bank_prompt",
+        "plan_travel",
+        "get_map_exits",
         "get_eligible_items",
         "get_repair_quote",
         "get_sell_quote",
@@ -396,8 +399,23 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["minItems"], 1);
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
+    for tool in ["record_map_exit", "travel_to"] {
+        assert_eq!(find(tool)["annotations"]["readOnlyHint"], false);
+        assert_eq!(find(tool)["annotations"]["idempotentHint"], false);
+    }
+    assert_eq!(
+        find("record_map_exit")["inputSchema"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        find("travel_to")["inputSchema"]["dependentRequired"]["x"],
+        json!(["y"])
+    );
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 71);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 77);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -438,6 +456,15 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         );
         assert_eq!(fields["name"].is_object(), name == "slot_contains");
     }
+    for name in ["map_entered", "field_destination_available"] {
+        assert!(condition(name)["properties"]["name"].is_object());
+        assert!(condition(name)["properties"]["map_id"].is_object());
+    }
+    for name in ["travel_completed", "travel_failed"] {
+        assert!(condition(name)["properties"]["travel_id"].is_object());
+    }
+    assert!(condition("map_exit_recorded")["properties"]["probe_id"].is_object());
+    assert!(condition("walking_obstructed")["properties"]["command_id"].is_object());
     assert!(condition("walking_stopped")["properties"]["command_id"].is_object());
     assert!(condition("object_disappeared")["properties"]["object_id"].is_object());
     for name in [

@@ -45,14 +45,14 @@ pub(crate) struct WalkDestinationOptions {
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RouteOptions {
-    map_id: u32,
-    tiles: Vec<Destination>,
+    pub(crate) map_id: u32,
+    pub(crate) tiles: Vec<Destination>,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WalkRouteOptions {
-    route: RouteOptions,
+    pub(crate) route: RouteOptions,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -201,8 +201,21 @@ pub(crate) async fn stop_walk(
     state: &ApiState,
     identifier: &str,
 ) -> Result<CommandStatus, ApiError> {
-    let (pid, identity, _) = action_client(state, identifier)?;
-    execute_action(state, pid, identity, ProtocolKind::Walk(WalkTarget::Cancel)).await
+    let (_, identity, _) = action_client(state, identifier)?;
+    stop_walk_for(state, identity).await
+}
+
+pub(crate) async fn stop_walk_for(
+    state: &ApiState,
+    identity: ClientIdentity,
+) -> Result<CommandStatus, ApiError> {
+    execute_action(
+        state,
+        identity.pid,
+        identity,
+        ProtocolKind::Walk(WalkTarget::Cancel),
+    )
+    .await
 }
 
 fn validate_route(

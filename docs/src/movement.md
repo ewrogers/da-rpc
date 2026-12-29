@@ -5,6 +5,10 @@ control surface. It does not replace or improve the client's native planner.
 An external bot that needs obstacle avoidance, group-aware costs, or reliable
 replanning should own those decisions and submit short exact routes.
 
+For trips across maps, the [MCP travel tools](mcp.md#travel-between-maps)
+combine stock walks with single-step exact routes over manually confirmed
+gateways. A map change alone cannot identify a permanent gateway.
+
 ## Consumer surface
 
 | Need | HTTP or SSE interface |

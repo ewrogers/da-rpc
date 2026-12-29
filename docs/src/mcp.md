@@ -92,9 +92,11 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | `turn` | `direction` is `north`, `east`, `south` or `west`. Turning can interrupt a walk. |
 | [`walk_step`](#move-and-face-an-object) | One cardinal step in the supplied `direction` |
 | [`walk_to_object`, `face_object`](#move-and-face-an-object) | Approach or face a visible object by ID |
+| [`record_map_exit`, `get_map_exits`](#record-a-gateway) | Test one adjacent crossing, confirm a permanent gateway or list saved exits |
+| [`plan_travel`, `travel_to`](#travel-between-maps) | Preview or follow confirmed gateways to another map and optional tile |
 | [`select_field_map`](#choose-a-field-map-destination) | Choose a destination on the active field map |
 | `walk_to` | Integer `x` and `y` use zero-based tiles within the current map. |
-| `stop_walking` | Cancel the route. An already accepted step can still finish. |
+| `stop_walking` | Cancel the active trip or probe and the current route. An accepted step can still finish. |
 | `get_command_status` | Numeric `command_id` for the same DLL instance |
 
 An `accepted` command is pending. Query its ID and check that `instance_id`
@@ -407,9 +409,146 @@ Confirm the walk has finished before turning, since a turn can interrupt it.
 A target on your own tile gives `same_tile`. Both actions require known
 positions for the character and object in the same observation.
 
+## Record a gateway
+
+A map update identifies the destination and landing tile. It does not identify
+the cause. A scroll, an ant scroll, Dachaidh or a temporary rift can all move
+the character to another map. Ordinary play, field map selections and trips
+never add exits. Only an explicit confirmation saves a crossing.
+
+1. Stand one cardinal step from a known permanent gateway. Stop walking and
+   casting, close any open interactions and check the current position with
+   `get_character`.
+2. Call `record_map_exit` with `action` set to `probe`, the current map ID and
+   the adjacent exit tile. **This moves the character.** For example, from
+   (11, 22) on map 3001 the following request takes one step east.
+
+   ```json
+   {"client":"42","action":"probe","map_id":3001,"x":12,"y":22}
+   ```
+
+3. Review the returned `gateway`. It contains the starting `approach` tile,
+   the `exit` tile and the observed `arrival` tile, each with `map_id`, `x`
+   and `y`. The state is `pending_confirmation`. Ask the player to confirm
+   this is a permanent gateway. A temporary rift on the same tile can look
+   identical. If the cause is uncertain, let the probe expire.
+
+   ```json
+   {
+     "state": "pending_confirmation",
+     "probe_id": 123,
+     "gateway": {
+       "approach": {"map_id": 3001, "x": 11, "y": 22},
+       "exit": {"map_id": 3001, "x": 12, "y": 22},
+       "arrival": {"map_id": 3002, "x": 4, "y": 5}
+     }
+   }
+   ```
+
+4. While the same character is still at the landing, call `record_map_exit`
+   again within 120 seconds. Supply the returned `probe_id` and the reviewed
+   destination map ID. The numbers here are examples.
+
+   ```json
+   {"client":"42","action":"confirm","probe_id":123,"arrival_map_id":3002}
+   ```
+
+A probe uses a [one-step exact route](movement.md#exact-route). The normal
+deadline is five seconds. It requires movement attributable to that walk
+and a valid landing on a different map. A planned route alone is insufficient. Observed
+item use, spell activity, competing movement, a field map or an unexplained
+gap in the event stream interrupts verification. A failed probe can still have moved
+the character. Check the current position before trying again.
+
+Some doorways pull a stationary character through after a delay. For a
+known timed doorway, start **off** the doorway and add `"delayed":true` to
+the probe. For example, from (4, 6) on map 3002, use the following arguments.
+
+```json
+{"client":"42","action":"probe","map_id":3002,"x":4,"y":5,"delayed":true}
+```
+
+The client must reach the specified exit tile within five seconds of the walk
+command and remain there until the map changes. The total probe deadline is
+50 seconds. Moving away or starting another walk invalidates the probe.
+Allow time for the call to return. The same confirmation step is required.
+A confirmed timed gateway retains `delayed: true` so future trips use the
+longer deadline. Standing on a doorway during ordinary play never records it.
+
+A full client redraw can replace individual movement events. The daemon
+checks the previous observation, character, walk command and position before
+continuing across a redraw. For a timed doorway, a redraw can report the landing only if a prior
+observation showed the character stopped on the exit. For an immediate
+crossing, a redraw can verify a known route when the step started and the
+landing matches the saved map and tile. It cannot establish a new immediate
+gateway. Activity between snapshots can go unseen. Always review the crossing before saving it.
+
+A successful confirmation returns `recorded`. Use `get_map_exits` with
+`{"client":"42","map_id":3001}` to list saved exits from map 3001. Omit
+`map_id` for the current map. Verify the return direction separately. A
+different landing for the same approach and exit returns `gateway_conflict`
+and preserves the existing record.
+
+The daemon stores map IDs, tile coordinates and the optional delay flag in
+`%LOCALAPPDATA%\daRPC\map-exits.json`. The Windows user's clients share this
+file across daemon restarts. It is limited to 4,096 crossings and 1 MiB.
+Use it only with worlds that share the same maps and gateways. Invalid data
+prevents loading or overwriting the file.
+
+## Travel between maps
+
+Call `plan_travel` to preview the route without moving. Use the same arguments
+with `travel_to` to start a trip from the current position. For example, to
+reach tile (15, 8) on map 3002, supply both zero-based coordinates.
+
+```json
+{"client":"42","map_id":3002,"x":15,"y":8}
+```
+
+Omit both coordinates to finish on arrival. If a landing is itself a timed
+doorway, include a nearby **safe final tile** to walk clear of the doorway.
+Remaining on the landing can take the character back to the previous map
+after the trip finishes.
+
+The plan includes `start`, the requested `map_id`, optional `destination` and
+ordered `gateways`. It minimizes
+the number of crossings, breaking ties in recording order. A same-map trip
+needs no gateways. A missing connection returns `no_travel_route`. Trips
+are limited to 32 crossings. The preview cannot check terrain, obstructions
+or tile bounds on maps the character has yet to enter.
+
+`travel_to` returns a `travel_id` and the plan immediately. The daemon asks the
+client to walk to each approach tile, takes the exact gateway step and checks
+the landing map **and** coordinates before continuing. When another walk is
+needed, the daemon waits 750 milliseconds for the map transition to finish
+and rechecks the landing before sending that walk. An unexpected landing
+fails the trip without changing the saved gateway. An obstruction, an
+interruption or a timeout also prevents further legs. Travel never selects
+a field map destination, uses an item or casts a spell.
+
+A walk can appear to stop just before the client commits the last tile. For
+a stock walk, the daemon checks the final position with fresh reads before
+reporting success or continuing. It never repeats the movement command to
+resolve a timing discrepancy. An explicit blocked step still fails immediately.
+
+Use `wait_for` with the returned ID to get the result.
+
+```json
+{"client":"42","condition":"travel_completed","travel_id":124,"timeout_ms":60000}
+```
+
+A trip has a 60-second deadline. At most one trip or probe can run per client
+and 32 can run across the daemon. Closing the MCP connection or timing out a
+wait leaves a trip running. Use `stop_walking` to cancel it and the client's
+current route. A previously submitted walk can outlive a failed trip. Check
+`get_character` before issuing another movement command.
+
 ## Choose a field map destination
 
-Use `wait_for` with `field_map_opened`, then read `field_map` from
+If you know the destination, wait for `field_destination_available` by
+`map_id` or `name`. Pass the returned `field_map_revision` as `revision`
+and reuse `destination_index`. To see all choices, wait for
+`field_map_opened`, then read `field_map` from
 `get_snapshot`. Choose a destination by its zero-based `index`. Pass the
 panel's own `revision` and the index to `select_field_map`.
 
@@ -1072,6 +1211,8 @@ already have advanced.
 | --- | --- |
 | `arrived` | Required zero-based `x` and `y` must be in bounds. Matches when the character is on that tile and no longer walking. Returns the coordinates and `map_id`. Leaving the starting map fails with `map_changed`. |
 | `walking_stopped` | Next [walk stop event](movement.md#stop-reasons). Returns `source`, `current`, `destination`, `reached_destination` and `reason`. Optional `command_id` matches the walk that ended, even if a different action stopped it. An idle snapshot alone cannot supply a reason. |
+| `walking_obstructed` | Next blocked step, optionally filtered by the walk's `command_id`. Returns `source`, `map_id`, `current`, `attempted`, `direction`, `destination` and `mode`. |
+| `field_destination_available` | The open field map has no selection and offers a matching destination. Supply `map_id`, an exact `name` ignoring ASCII case, or both. Returns the first match with `field_map_revision`, `destination_index`, `name`, `map_id`, `x` and `y`. |
 | `field_map_opened` | A field map is open, including immediately. Returns `field_map_revision`. |
 | `dialog_opened` | An NPC dialog is open. Returns `dialog_revision`. Use `get_dialog` to read it. |
 | `dialog_ready` | A supported NPC dialog is open with no response pending. Optionally match `npc` by positive object ID or full speaker name ignoring ASCII case, and `interaction` by `message`, `choices`, `input`, `items`, `inventory`, `spells` or `skills`. Returns `npc_id`, `npc`, `interaction` and `dialog_revision`. Can match immediately. |
@@ -1096,6 +1237,10 @@ already have advanced.
 | `exchange_accepted` | A side has accepted in the open exchange, or the next one-sided acceptance arrives. Returns `party`. The second acceptance produces `exchange_completed`. |
 | `exchange_completed` | The next completed exchange with both sides accepted. Includes the server `message`. |
 | `exchange_cancelled` | The next cancelled exchange. Includes the server `message`. |
+| `map_entered` | The character has a confirmed position on the requested map, including immediately. Supply `map_id`, an exact `name` ignoring ASCII case, or both. Returns `map_id`, `name`, `x` and `y` regardless of how the character arrived. |
+| `map_exit_recorded` | A gateway was confirmed and saved. Optional `probe_id`. Returns `probe_id` and `gateway`. |
+| `travel_completed` | A trip succeeded. Optional `travel_id`. Returns `travel_id` and the final `position`. |
+| `travel_failed` | A trip failed or was cancelled. Optional `travel_id`. Returns `travel_id`, `reason` and `message`. |
 | `map_changed` | A known starting map ID changes. Returns `previous_map_id` and `map_id`. |
 | `inventory_changed` | The contents of two successive available inventory observations differ. Each batched update is compared as a whole. |
 | `slot_changed` | Next [change to a slot](#verify-a-slot-change) in the given `panel`. Includes stack quantity changes. |
@@ -1166,13 +1311,20 @@ immediately, as can `item_quantity`. An unavailable inventory cannot confirm
 a count. If any stack has an unknown name, use a slot for an exact count.
 
 Change conditions without a supplied baseline, unfiltered appearances
-and removals, new messages, emotes, walk stops and spell events start at the
-call's observation boundary. Start those waits before the action when
+and removals, new messages, emotes, walk stops, obstructions and spell
+events start at the call's observation boundary. Start those waits before the action when
 the change could happen quickly. For example, start `walking_stopped`
 before `walk_step` to catch a fast stop. If the walk has already ended,
 check the latest position with `get_character`.
-There is no replay. Use a PID before login. Each wait stays with the selected
-process and DLL instance, even when selected by name.
+Client events have no replay. Use a PID before login. Each wait stays with
+the selected process and DLL instance, even when selected by name.
+
+For `map_exit_recorded`, `travel_completed` and `travel_failed`, omit the ID to
+wait for the next matching result. Supplying an ID also checks the last 64
+confirmations and trip results shared across the daemon, filtered to this
+client instance. A trip that ended with the opposite outcome returns that
+outcome as an error immediately. Pending probes and recent results expire
+when the daemon stops.
 
 The daemon listens asynchronously for committed observations and events.
 Equipment and durability waits share at most one snapshot request per
@@ -1267,6 +1419,13 @@ Disconnect the MCP host, reconnect, and confirm the same instance is still
 connected. In a safe location, try one turn and verify the direction. Check
 that detaching leaves the game responsive. Keep observations and private
 character data out of logs and test fixtures.
+
+To check travel, choose a safe permanent gateway with a known way back.
+Follow [Record a gateway](#record-a-gateway). Check that the probe alone
+leaves `get_map_exits` unchanged, then verify the confirmed direction. Return
+manually and compare the plan with the saved crossing. Run `travel_to` and
+check the final position with `travel_completed`. Use the synthetic tests
+for competing actions, teleports, blocked steps and unexpected landings.
 
 To check groups on two test clients you control, start with both solo
 and open to invitations. Use the [invitation example](#invite-a-player-and-confirm-membership)

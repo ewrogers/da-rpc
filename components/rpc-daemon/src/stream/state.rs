@@ -344,6 +344,17 @@ pub(crate) struct WalkingObstructed {
     pub(super) mode: WalkingMode,
 }
 
+impl From<darpc_model::WalkMode> for WalkingMode {
+    fn from(mode: darpc_model::WalkMode) -> Self {
+        match mode {
+            darpc_model::WalkMode::Direct => WalkingMode::Direct,
+            darpc_model::WalkMode::NativeRoute => WalkingMode::NativeRoute,
+            darpc_model::WalkMode::ExactRoute => WalkingMode::ExactRoute,
+            darpc_model::WalkMode::Pursuit => WalkingMode::Pursuit,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WalkingMode {

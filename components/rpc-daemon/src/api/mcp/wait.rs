@@ -10,6 +10,7 @@ mod merchant;
 mod online;
 mod players;
 mod refresh;
+mod travel;
 
 pub(super) use online::WhoSample;
 pub(super) use refresh::Refreshes;
@@ -47,7 +48,12 @@ use rmcp::{
     service::{RequestContext, RoleServer},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, num::NonZeroU32, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    num::{NonZeroU32, NonZeroU64},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{sync::broadcast, time::Instant};
 
 const MAX_TIMEOUT_MS: u32 = 60_000;
@@ -93,6 +99,18 @@ enum Condition {
     },
     /// Next walk stop event. Optionally require that the walk belongs to this command.
     WalkingStopped { command_id: Option<NonZeroU32> },
+    /// Next obstruction event, optionally for a specific movement command.
+    WalkingObstructed { command_id: Option<NonZeroU32> },
+    /// On the requested map with a confirmed position. Match by map_id or exact name.
+    MapEntered(travel::MapFilter),
+    /// The active field map offers a selectable destination by map_id or exact name.
+    FieldDestinationAvailable(travel::MapFilter),
+    /// A probe has been explicitly confirmed and saved. Omit probe_id for the next event.
+    MapExitRecorded { probe_id: Option<NonZeroU64> },
+    /// Trip reached the requested destination. Supply travel_id to include a recent result.
+    TravelCompleted { travel_id: Option<NonZeroU64> },
+    /// Trip ended unsuccessfully. Supply travel_id to include a recent result.
+    TravelFailed { travel_id: Option<NonZeroU64> },
     /// A native field-map panel is open. Read its destinations using get_snapshot.
     FieldMapOpened {},
     /// A current NPC dialog is open.
@@ -338,6 +356,31 @@ enum Outcome {
         reached_destination: Option<bool>,
         reason: WalkingStopReason,
     },
+    WalkingObstructed {
+        source: ActionSource,
+        map_id: u32,
+        current: TilePosition,
+        attempted: TilePosition,
+        direction: crate::state::Direction,
+        destination: Option<TilePosition>,
+        mode: crate::stream::WalkingMode,
+    },
+    MapEntered {
+        #[serde(flatten)]
+        position: super::travel::Position,
+        name: Option<String>,
+    },
+    FieldDestinationAvailable {
+        field_map_revision: u32,
+        destination_index: u8,
+        name: String,
+        map_id: u16,
+        x: u16,
+        y: u16,
+    },
+    MapExitRecorded(super::travel::Recorded),
+    TravelCompleted(super::travel::Completed),
+    TravelFailed(super::travel::Failed),
     FieldMapOpened {
         field_map_revision: u32,
     },
@@ -585,6 +628,13 @@ impl Condition {
                     "Supply a nonzero delta that keeps the resulting balance in range",
                 ))
             }
+            Self::MapEntered(ref filter) | Self::FieldDestinationAvailable(ref filter)
+                if !filter.valid() =>
+            {
+                Err(invalid(
+                    "Supply a map_id or a nonblank name up to 255 bytes",
+                ))
+            }
             Self::Arrived { x, y } => {
                 movement::validate_destination(pid, initial, Destination { x, y })
             }
@@ -732,6 +782,34 @@ impl Condition {
                         y,
                     },
                 )
+            }
+            Self::MapEntered(ref filter) => {
+                let position = super::travel::Position::read(current)?;
+                let name = &character?.location.as_ref()?.name;
+                filter
+                    .matches(position.map_id, name.as_deref())
+                    .then(|| Outcome::MapEntered {
+                        position,
+                        name: name.clone(),
+                    })
+            }
+            Self::FieldDestinationAvailable(ref filter) => {
+                let panel = current.active_field_map.as_ref()?;
+                if panel.selection.is_some() {
+                    return None;
+                }
+                let row = panel
+                    .destinations
+                    .iter()
+                    .find(|d| filter.matches(d.map_id.into(), Some(&d.name)))?;
+                Some(Outcome::FieldDestinationAvailable {
+                    field_map_revision: panel.revision,
+                    destination_index: row.index,
+                    name: row.name.clone(),
+                    map_id: row.map_id,
+                    x: row.map_x,
+                    y: row.map_y,
+                })
             }
             Self::FieldMapOpened {} => Some(Outcome::FieldMapOpened {
                 field_map_revision: current.active_field_map.as_ref()?.revision,
@@ -967,6 +1045,10 @@ impl Condition {
             }
             Self::InGame {} => Some(Outcome::InGame),
             Self::WalkingStopped { .. }
+            | Self::WalkingObstructed { .. }
+            | Self::TravelCompleted { .. }
+            | Self::TravelFailed { .. }
+            | Self::MapExitRecorded { .. }
             | Self::GroundItemAppeared(_)
             | Self::GroundItemDisappeared(_)
             | Self::PickupFailed(_)
@@ -1151,6 +1233,34 @@ async fn match_event(
                 outcome
             }
             (
+                Condition::WalkingObstructed { command_id },
+                StateUpdate::Movement(MovementUpdate::Obstructed {
+                    source,
+                    map_id,
+                    current,
+                    attempted,
+                    direction,
+                    destination,
+                    mode,
+                }),
+            ) => {
+                let source = ActionSource::from(source);
+                if let Some(expected) = command_id
+                    && !matches!(source, ActionSource::Command { command_id } if command_id == expected.get())
+                {
+                    continue;
+                }
+                Outcome::WalkingObstructed {
+                    source,
+                    map_id,
+                    current: current.into(),
+                    attempted: attempted.into(),
+                    direction: direction.into(),
+                    destination: destination.map(Into::into),
+                    mode: mode.into(),
+                }
+            }
+            (
                 Condition::WalkingStopped { command_id },
                 StateUpdate::Movement(MovementUpdate::Stopped {
                     source,
@@ -1304,6 +1414,7 @@ pub(super) async fn run(
     let events = matches!(
         args.condition,
         Condition::WalkingStopped { .. }
+            | Condition::WalkingObstructed { .. }
             | Condition::GroundItemAppeared(_)
             | Condition::GroundItemDisappeared(_)
             | Condition::PickupFailed(_)
@@ -1397,6 +1508,7 @@ pub(super) async fn run(
         result = observe(changes, identity, &args.condition, initial, merchant.as_ref()) => result?,
         result = event => result?,
         result = online::run(server, identity, &args.condition) => result?,
+        result = travel::run(server, identity, &args.condition) => result?,
         error = server.refreshes.run(state, identity, refresh) => return Err(error),
     };
     snapshot::current(selected(&state.snapshot(), identity)?)?;

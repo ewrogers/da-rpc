@@ -305,7 +305,7 @@ pub(crate) struct CommandStatus {
     queue_delay_ms: Option<u32>,
     execution_us: Option<u32>,
     main_thread_id: Option<u32>,
-    failure: Option<CommandFailure>,
+    pub(crate) failure: Option<CommandFailure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     diagnostics: Option<ExactRouteInvalidStateDiagnostics>,
 }

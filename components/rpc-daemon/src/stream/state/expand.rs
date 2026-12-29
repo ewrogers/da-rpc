@@ -160,12 +160,7 @@ pub(crate) fn expand(
                     attempted: attempted.into(),
                     direction: direction.into(),
                     destination: destination.map(Into::into),
-                    mode: match mode {
-                        darpc_model::WalkMode::Direct => WalkingMode::Direct,
-                        darpc_model::WalkMode::NativeRoute => WalkingMode::NativeRoute,
-                        darpc_model::WalkMode::ExactRoute => WalkingMode::ExactRoute,
-                        darpc_model::WalkMode::Pursuit => WalkingMode::Pursuit,
-                    },
+                    mode: mode.into(),
                 }),
             });
             events

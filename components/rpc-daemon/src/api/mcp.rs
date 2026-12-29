@@ -1,4 +1,4 @@
-//! Stateless MCP adapter for the daemon's existing observations and commands.
+//! MCP adapter for the daemon's existing observations and commands.
 
 mod bank;
 mod bulletin;
@@ -12,6 +12,7 @@ mod nearby;
 mod quotes;
 mod slots;
 mod snapshot;
+mod travel;
 mod wait;
 
 use super::{
@@ -49,6 +50,7 @@ use serde::{Deserialize, Serialize};
 use slots::{GetSlotLayout, Swap};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
+use travel::{GetMapExits, RecordMapExit, TravelTarget};
 use wait::WaitFor;
 
 const MAX_MCP_BODY: usize = 64 * 1024;
@@ -67,6 +69,7 @@ pub(super) fn service(
     let wait_slots = Arc::new(Semaphore::new(32));
     let refreshes = wait::Refreshes::default();
     let who_samples = super::ClientLocks::default();
+    let travel = travel::Travel::default();
     StreamableHttpService::new(
         move || {
             Ok(Server {
@@ -76,6 +79,7 @@ pub(super) fn service(
                 wait_slots: Arc::clone(&wait_slots),
                 refreshes: refreshes.clone(),
                 who_samples: who_samples.clone(),
+                travel: travel.clone(),
             })
         },
         Default::default(),
@@ -91,6 +95,7 @@ pub(super) struct Server {
     wait_slots: Arc<Semaphore>,
     refreshes: wait::Refreshes,
     who_samples: super::ClientLocks<Option<wait::WhoSample>>,
+    travel: travel::Travel,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, schemars::JsonSchema)]
@@ -1036,6 +1041,44 @@ impl Server {
         )
     }
 
+    /// Probe one adjacent tile by walking a step. Ask the user to verify a permanent gateway
+    /// before confirming the one-way crossing. A map change alone cannot rule out a teleport or rift.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn record_map_exit(
+        &self,
+        Parameters(arg): Parameters<RecordMapExit>,
+        context: RequestContext<RoleServer>,
+    ) -> ToolResult {
+        result(travel::record(self, arg, context).await)
+    }
+
+    /// List explicitly confirmed one-way gateways from this map or a specified map ID.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_map_exits(&self, Parameters(arg): Parameters<GetMapExits>) -> ToolResult {
+        result(travel::exits(self, arg).await)
+    }
+
+    /// Preview the fewest confirmed map crossings to a map ID and optional final tile. Does not walk.
+    #[tool(annotations(read_only_hint = true))]
+    async fn plan_travel(&self, Parameters(arg): Parameters<TravelTarget>) -> ToolResult {
+        result(travel::plan(self, arg).await)
+    }
+
+    /// Start a trip over confirmed gateways. Use travel_completed or travel_failed with the
+    /// returned travel_id. Use stop_walking to cancel the trip.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false
+    ))]
+    async fn travel_to(&self, Parameters(arg): Parameters<TravelTarget>) -> ToolResult {
+        result(travel::start(self, arg).await)
+    }
+
     /// Start walking to a tile. Execution starts the route. Check get_character for arrival.
     #[tool(annotations(read_only_hint = false))]
     async fn walk_to(&self, Parameters(arg): Parameters<TileTarget>) -> ToolResult {
@@ -1044,10 +1087,15 @@ impl Server {
         command(movement::start_walk(&self.state, &arg.client, walk).await)
     }
 
-    /// Cancel the current route. An accepted step may still complete.
+    /// Cancel active travel and the current route. An accepted step may still complete.
     #[tool(annotations(read_only_hint = false))]
     async fn stop_walking(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
-        command(movement::stop_walk(&self.state, &arg.client).await)
+        let (_, identity, _) = match commands::action_client(&self.state, &arg.client) {
+            Ok(client) => client,
+            Err(error) => return command(Err(error)),
+        };
+        self.travel.cancel(identity);
+        command(movement::stop_walk_for(&self.state, identity).await)
     }
 
     /// Query a pending command. Compare instance_id with the original command after reconnects.

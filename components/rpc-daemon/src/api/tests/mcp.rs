@@ -11,6 +11,7 @@ mod abilities;
 mod dialogs;
 mod feedback;
 mod inventory;
+mod navigation;
 mod nearby;
 mod observations;
 
@@ -168,6 +169,10 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "use_skill",
         "cast_spell",
         "look_at",
+        "walk_step",
+        "face_object",
+        "walk_to_object",
+        "select_field_map",
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], false);
     }
@@ -198,7 +203,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 22);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 26);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -216,6 +221,21 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(input["not"]["required"], json!(["slot", "name"]), "{input}");
         assert_eq!(input["anyOf"][0]["properties"]["slot"]["maximum"], 90);
     }
+    for input in [
+        &find("walk_to_object")["inputSchema"],
+        condition("object_in_range"),
+    ] {
+        assert_eq!(input["properties"]["distance"]["default"], 1);
+        assert_eq!(input["properties"]["distance"]["maximum"], 255);
+        assert_eq!(input["properties"]["object_id"]["minimum"], 1);
+    }
+    assert_eq!(
+        find("select_field_map")["inputSchema"]["properties"]["revision"]["minimum"],
+        1
+    );
+    assert!(condition("walking_stopped")["properties"]["command_id"].is_object());
+    assert!(condition("object_disappeared")["properties"]["object_id"].is_object());
+    assert!(condition("field_map_opened").is_object());
     let cast = &find("cast_spell")["inputSchema"];
     assert_eq!(
         cast["allOf"][0]["not"]["required"],

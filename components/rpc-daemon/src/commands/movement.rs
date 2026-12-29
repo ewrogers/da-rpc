@@ -21,7 +21,7 @@ pub(crate) struct TurnOptions {
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WalkDirectionOptions {
-    direction: ActionDirection,
+    pub(crate) direction: ActionDirection,
 }
 
 #[derive(
@@ -95,8 +95,22 @@ pub(crate) async fn face(
     identifier: &str,
     direction: ActionDirection,
 ) -> Result<CommandStatus, ApiError> {
-    let (pid, identity, _) = action_client(state, identifier)?;
-    execute_action(state, pid, identity, ProtocolKind::Turn(direction.into())).await
+    let (_, identity, _) = action_client(state, identifier)?;
+    face_for(state, identity, direction).await
+}
+
+pub(crate) async fn face_for(
+    state: &ApiState,
+    identity: ClientIdentity,
+    direction: ActionDirection,
+) -> Result<CommandStatus, ApiError> {
+    execute_action(
+        state,
+        identity.pid,
+        identity,
+        ProtocolKind::Turn(direction.into()),
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -131,18 +145,28 @@ pub(crate) async fn start_walk(
     identifier: &str,
     request: WalkOptions,
 ) -> Result<CommandStatus, ApiError> {
-    let (pid, identity, snapshot) = action_client(state, identifier)?;
+    let (_, identity, snapshot) = action_client(state, identifier)?;
+    start_walk_for(state, identity, &snapshot, request).await
+}
+
+pub(crate) async fn start_walk_for(
+    state: &ApiState,
+    identity: ClientIdentity,
+    snapshot: &GameSnapshot,
+    request: WalkOptions,
+) -> Result<CommandStatus, ApiError> {
+    let pid = identity.pid;
     let target = match request {
         WalkOptions::Direction(options) => WalkTarget::Direction(options.direction.into()),
         WalkOptions::Destination(options) => {
-            validate_destination(pid, &snapshot, options.destination)?;
+            validate_destination(pid, snapshot, options.destination)?;
             WalkTarget::Destination {
                 x: options.destination.x,
                 y: options.destination.y,
             }
         }
         WalkOptions::Route(options) => {
-            let tiles = validate_route(pid, &snapshot, &options.route)?;
+            let tiles = validate_route(pid, snapshot, &options.route)?;
             WalkTarget::Route(
                 WalkRoute::new(options.route.map_id, &tiles)
                     .expect("validated route fits the protocol bound"),
@@ -282,6 +306,12 @@ fn validate_tile_list(
 
 fn invalid_route(pid: u32, message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, "invalid_route", message, Some(pid))
+}
+
+pub(crate) const fn tile_distance(left_x: i32, left_y: i32, right_x: i32, right_y: i32) -> u32 {
+    left_x
+        .abs_diff(right_x)
+        .saturating_add(left_y.abs_diff(right_y))
 }
 
 pub(crate) fn validate_destination(

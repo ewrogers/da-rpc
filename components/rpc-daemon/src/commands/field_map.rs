@@ -34,7 +34,23 @@ pub(crate) async fn select(
     request: Result<Json<FieldMapSelectOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = super::fresh_snapshot(&state, &identifier).await?;
+    select_destination(
+        &state,
+        &identifier,
+        request.revision,
+        request.destination_index,
+    )
+    .await
+    .map(action_response)
+}
+
+pub(crate) async fn select_destination(
+    state: &ApiState,
+    identifier: &str,
+    revision: u32,
+    destination_index: u8,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = fresh_snapshot(state, identifier).await?;
     if snapshot.lifecycle != ClientLifecycle::InGame {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -50,7 +66,7 @@ pub(crate) async fn select(
             "the native field-map panel is not active",
         )
     })?;
-    if field_map.revision != request.revision {
+    if field_map.revision != revision {
         return Err(conflict(
             pid,
             "stale_field_map",
@@ -64,7 +80,7 @@ pub(crate) async fn select(
             "a destination selection was already submitted",
         ));
     }
-    if usize::from(request.destination_index) >= field_map.destinations.len() {
+    if usize::from(destination_index) >= field_map.destinations.len() {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "invalid_field_map_destination",
@@ -72,13 +88,13 @@ pub(crate) async fn select(
             Some(pid),
         ));
     }
-    submit_action(
-        &state,
+    execute_action(
+        state,
         pid,
         identity,
         ProtocolKind::SelectFieldMapDestination(FieldMapSelectionCommand {
-            revision: request.revision,
-            destination_index: request.destination_index,
+            revision,
+            destination_index,
         }),
     )
     .await

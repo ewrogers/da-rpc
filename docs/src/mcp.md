@@ -63,6 +63,9 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`interact`, `get_dialog`, `respond_dialog`](#talk-to-an-npc) | Start a conversation, read the current NPC page, and answer it |
 | [`get_message_dialogs`, `dismiss_dialog`](#read-and-dismiss-message-popups) | Read message popups and dismiss one by revision and ID |
 | `turn` | `direction` is `north`, `east`, `south` or `west`. Turning can interrupt a walk. |
+| [`walk_step`](#move-and-face-an-object) | One cardinal step in the supplied `direction` |
+| [`walk_to_object`, `face_object`](#move-and-face-an-object) | Approach or face a visible object by ID |
+| [`select_field_map`](#choose-a-field-map-destination) | Choose a destination on the active field map |
 | `walk_to` | Integer `x` and `y` use zero-based tiles within the current map. |
 | `stop_walking` | Cancel the route. An already accepted step can still finish. |
 | `get_command_status` | Numeric `command_id` for the same DLL instance |
@@ -132,6 +135,59 @@ An unavailable collection is `null`. A known collection with no matches is
 Separate reads can span revisions. Compare `observation.revision` and
 `observation.event_sequence` within the same client instance before
 combining their results.
+
+## Move and face an object
+
+Use `walk_step` with `{"client":"42","direction":"east"}` for a single
+[cardinal step](movement.md#one-step). Directions are `north`, `east`,
+`south` and `west`. Wait for the step to finish before submitting another.
+
+To approach an NPC, use its numeric ID from `get_nearby_objects`. The
+following calls use object 1843 as an example.
+
+| Tool | Arguments |
+| --- | --- |
+| `walk_to_object` | `{"client":"42","object_id":1843}` |
+| `wait_for` | `{"client":"42","condition":"object_in_range","object_id":1843}` |
+| `face_object` | `{"client":"42","object_id":1843}` |
+| `interact` | `{"client":"42","target":1843}` |
+
+Both `walk_to_object` and `object_in_range` accept `distance` from 0 through
+255, defaulting to 1. Distance is the sum of the horizontal and vertical
+tile differences. A diagonal neighbor is two steps away. Use 0 to stand on
+the same tile as a ground item. Range can match while you are moving.
+Confirm the walk has finished before turning, since a turn can interrupt it.
+
+- If already close enough, the tool returns `state: "already_in_range"`
+  and the observed `distance`. It sends no command and leaves any route alone.
+- Otherwise, it chooses the nearest in-bounds tile within range, skipping
+  visible solid objects. Ties favor the lowest row, then the lowest column.
+  With no candidate, it returns `no_approach_tile`.
+- The reply includes `object_id`, `map_id` and the chosen `destination`
+  alongside the walk command status. Use that tile with `arrived` on the
+  same map. The [client planner](movement.md#stock-destination) checks terrain
+  and can report `no_path`. One call submits at most one walk. If the target
+  moves, check its position again.
+
+`face_object` uses the axis with greater separation. Ties favor east or west.
+A target on your own tile gives `same_tile`. Both actions require known
+positions for the character and object in the same observation.
+
+## Choose a field map destination
+
+Use `wait_for` with `field_map_opened`, then read `field_map` from
+`get_snapshot`. Choose a destination by its zero-based `index`. Pass the
+panel's own `revision` and the index to `select_field_map`.
+
+```json
+{"client":"42","revision":11,"destination_index":0}
+```
+
+The daemon requests a fresh [field map](field-maps.md) before submitting
+the choice. A closed panel, stale revision, previous selection or missing
+index prevents submission. Read the panel again if it changed. Confirm
+travel with `get_snapshot` or start a `map_changed` wait before selecting
+a destination on another map.
 
 ## Inspect a tile
 
@@ -303,6 +359,8 @@ already have advanced.
 | Condition | Arguments and match |
 | --- | --- |
 | `arrived` | Required zero-based `x` and `y` must be in bounds. Matches when the character is on that tile and no longer walking. Returns the coordinates and `map_id`. Leaving the starting map fails with `map_changed`. |
+| `walking_stopped` | Next [walk stop event](movement.md#stop-reasons). Returns `source`, `current`, `destination`, `reached_destination` and `reason`. Optional `command_id` matches the walk that ended, even if a different action stopped it. An idle snapshot alone cannot supply a reason. |
+| `field_map_opened` | A field map is open, including immediately. Returns `field_map_revision`. |
 | `dialog_opened` | An NPC dialog is open. Returns `dialog_revision`. Use `get_dialog` to read it. |
 | `dialog_changed` | Supply the nonzero NPC page `revision` you answered. Matches immediately if the page already closed or a different revision is open with no response pending. Returns `dialog_revision` for the new page or `null` on close. |
 | `map_changed` | A known starting map ID changes. Returns `previous_map_id` and `map_id`. |
@@ -311,6 +369,8 @@ already have advanced.
 | `gold_changed` | Returns `previous_gold`, `gold` and signed `delta`. Supply an optional pre-action balance in `from` for an immediate comparison. Otherwise waits for a balance change after the call starts. |
 | `equipment_changed` | Returns the first equipment `slot` where an item was added, removed, or changed. Supply `slot` to watch one slot. Compares name, sprite and dye color. Durability changes and outgoing requests alone do not match. |
 | `object_appeared` | With `object_id`, matches when that object is visible. Omit it to wait for any newly visible ID. Returns `object_id`. |
+| `object_disappeared` | With `object_id`, matches when the ID is absent from a known view, including immediately. Omit it to detect a previously visible ID leaving view. Returns `object_id`. An unavailable view cannot confirm absence. |
+| `object_in_range` | Supply `object_id` and optionally `distance` (default 1). Matches immediately or when either position changes into range. Returns `object_id` and actual `distance`. Leaving the starting map fails with `map_changed`. |
 | `effect_applied` | With `icon`, matches when that effect is active. Omit it to wait for a newly active icon. Returns `icon`. |
 | `effect_removed` | With `icon`, matches as soon as the icon is absent from a known effect list, including immediately. Omit it to wait for an observed icon to disappear. Returns `icon`. |
 | `skill_ready`, `spell_ready` | Supply `name` or `slot`. Returns the learned `slot` once its cooldown is inactive, including immediately if ready. |
@@ -329,14 +389,17 @@ immediately, as can `item_quantity`. An unavailable inventory cannot confirm
 a count. If any stack has an unknown name, use a slot for an exact count.
 
 Change conditions without a supplied baseline, unfiltered appearances
-and removals, new messages and spell events start at the call's observation boundary.
-Start those waits before the action when the change could happen quickly.
+and removals, new messages, walk stops and spell events start at the
+call's observation boundary. Start those waits before the action when
+the change could happen quickly. For example, start `walking_stopped`
+before `walk_step` to catch a fast stop. If the walk has already ended,
+check the latest position with `get_character`.
 There is no replay. Use a PID before login. Each wait stays with the selected
 process and DLL instance, even when selected by name.
 
-The daemon listens asynchronously for committed observations, message and spell
-events. Only `equipment_changed` requests periodic snapshots because gear
-has no incremental updates. Pending equipment waits share at most one
+The daemon listens asynchronously for committed observations and movement,
+message and spell events. Only `equipment_changed` requests periodic snapshots
+because gear has no incremental updates. Pending equipment waits share at most one
 refresh request per client instance every 500 milliseconds. A very brief
 change between snapshots can go unseen. No wait sends a game action.
 

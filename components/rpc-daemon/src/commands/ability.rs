@@ -1,3 +1,4 @@
+use super::movement::tile_distance;
 use super::*;
 use rmcp::schemars;
 
@@ -525,12 +526,6 @@ fn object_target(snapshot: &GameSnapshot, requested_id: u32) -> bool {
         .objects
         .as_ref()
         .is_some_and(|objects| objects.iter().any(|object| object.id() == requested_id))
-}
-
-const fn tile_distance(left_x: i32, left_y: i32, right_x: i32, right_y: i32) -> u32 {
-    left_x
-        .abs_diff(right_x)
-        .saturating_add(left_y.abs_diff(right_y))
 }
 
 fn validate_spell_name(pid: u32, name: &str) -> Result<(), ApiError> {

@@ -3,6 +3,7 @@
 mod capture;
 mod feedback;
 mod inventory;
+mod navigation;
 mod nearby;
 mod snapshot;
 mod wait;
@@ -13,10 +14,11 @@ use super::{
 };
 use crate::commands::{
     self, ActionDirection, CommandStatus, Destination, WalkDestinationOptions, WalkOptions,
-    ability, dialog, interaction, message_dialog, movement,
+    ability, dialog, field_map, interaction, message_dialog, movement,
 };
 use feedback::{GetMessages, LookAt};
 use inventory::{EquipmentRefreshes, ItemSelector};
+use navigation::{FaceObject, SelectFieldMap, WalkToObject};
 use nearby::NearbyQuery;
 use rmcp::{
     ErrorData,
@@ -127,7 +129,7 @@ struct DismissDialog {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Turn {
+struct DirectedAction {
     /// PID as a string or character name.
     client: String,
     direction: ActionDirection,
@@ -435,8 +437,46 @@ impl Server {
 
     /// Face a cardinal direction. Turning can interrupt walking.
     #[tool(annotations(read_only_hint = false))]
-    async fn turn(&self, Parameters(arg): Parameters<Turn>) -> ToolResult {
+    async fn turn(&self, Parameters(arg): Parameters<DirectedAction>) -> ToolResult {
         command(movement::face(&self.state, &arg.client, arg.direction).await)
+    }
+
+    /// Face a visible object along the axis with the greater separation. Ties use east or west.
+    /// Turning may interrupt a walk. An object on your own tile has no facing direction.
+    #[tool(annotations(read_only_hint = false))]
+    async fn face_object(&self, Parameters(arg): Parameters<FaceObject>) -> ToolResult {
+        command(navigation::face(&self.state, arg).await)
+    }
+
+    /// Take one cardinal step. Start a walking_stopped wait first to catch a fast result.
+    #[tool(annotations(read_only_hint = false))]
+    async fn walk_step(&self, Parameters(arg): Parameters<DirectedAction>) -> ToolResult {
+        let walk = WalkOptions::Direction(movement::WalkDirectionOptions {
+            direction: arg.direction,
+        });
+        command(movement::start_walk(&self.state, &arg.client, walk).await)
+    }
+
+    /// Approach a visible object's observed position. Distance counts cardinal steps and defaults to one.
+    /// Returns already_in_range without moving if close enough. Does not follow a moving target.
+    #[tool(annotations(read_only_hint = false))]
+    async fn walk_to_object(&self, Parameters(arg): Parameters<WalkToObject>) -> ToolResult {
+        navigation::walk(&self.state, arg).await
+    }
+
+    /// Select a destination on the open field map. Use the revision and index from get_snapshot.
+    /// A submitted choice can move you to another map. Verify arrival separately.
+    #[tool(annotations(read_only_hint = false))]
+    async fn select_field_map(&self, Parameters(arg): Parameters<SelectFieldMap>) -> ToolResult {
+        command(
+            field_map::select_destination(
+                &self.state,
+                &arg.client,
+                arg.revision.get(),
+                arg.destination_index,
+            )
+            .await,
+        )
     }
 
     /// Start walking to a tile. Execution starts the route. Check get_character for arrival.

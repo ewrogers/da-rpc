@@ -1,7 +1,11 @@
 //! Read-only, bounded waits on a single connected client.
 
-use super::{ApiError, Destination, ItemSelector, Server, feedback, inventory, movement, snapshot};
+use super::{
+    ApiError, Destination, ItemSelector, Server, feedback, inventory, movement, navigation,
+    snapshot,
+};
 use crate::{
+    action_source::ActionSource,
     api::resolve_client,
     commands::{
         ability::{self, AbilitySelector},
@@ -10,12 +14,13 @@ use crate::{
     messages::{Message, MessageChannel},
     registry::{ClientIdentity, RegistrySnapshot},
     state::EquipmentSlot,
-    stream::{EventObservation, PublishedEvent},
+    stream::{EventObservation, PublishedEvent, TilePosition, WalkingStopReason},
 };
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use darpc_model::{
-    AbilityUpdate, ClientLifecycle, ClientSnapshot, SequenceNumber, StateUpdate, WorldObject,
+    AbilityUpdate, ClientLifecycle, ClientSnapshot, MovementUpdate, SequenceNumber, StateUpdate,
+    WorldObject,
 };
 use darpc_protocol::{ItemSlot, SpellSlot};
 use rmcp::{
@@ -23,7 +28,7 @@ use rmcp::{
     service::{RequestContext, RoleServer},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{collections::HashSet, num::NonZeroU32, sync::Arc, time::Duration};
 use tokio::{sync::broadcast, time::Instant};
 
 const MAX_TIMEOUT_MS: u32 = 60_000;
@@ -63,12 +68,16 @@ enum Condition {
         #[schemars(range(min = 0))]
         y: i32,
     },
+    /// Next walk stop event. Optionally require that the walk belongs to this command.
+    WalkingStopped { command_id: Option<NonZeroU32> },
+    /// A native field-map panel is open. Read its destinations using get_snapshot.
+    FieldMapOpened {},
     /// A current NPC dialog is open.
     DialogOpened {},
     /// The given NPC page closed or a different page is ready for a response.
     DialogChanged {
         /// The dialog.revision of the page you answered.
-        revision: std::num::NonZeroU32,
+        revision: NonZeroU32,
     },
     /// The map ID changes after this call starts.
     MapChanged {},
@@ -82,6 +91,15 @@ enum Condition {
     EquipmentChanged { slot: Option<EquipmentSlotName> },
     /// A specific object is visible, or any new object if omitted.
     ObjectAppeared { object_id: Option<u32> },
+    /// A specific ID is absent from a known view, or any previously visible ID disappears.
+    ObjectDisappeared { object_id: Option<NonZeroU32> },
+    /// A visible object is at most this many cardinal steps away, even while moving.
+    ObjectInRange {
+        object_id: NonZeroU32,
+        #[serde(default = "navigation::adjacent")]
+        #[schemars(range(min = 0, max = u8::MAX))]
+        distance: u8,
+    },
     /// A specific icon is active, or any newly active icon if omitted.
     EffectApplied { icon: Option<u16> },
     /// A specified icon is absent, or any previously active icon disappears if omitted.
@@ -142,6 +160,16 @@ enum Outcome {
         x: i32,
         y: i32,
     },
+    WalkingStopped {
+        source: ActionSource,
+        current: TilePosition,
+        destination: Option<TilePosition>,
+        reached_destination: Option<bool>,
+        reason: WalkingStopReason,
+    },
+    FieldMapOpened {
+        field_map_revision: u32,
+    },
     DialogOpened {
         dialog_revision: u32,
     },
@@ -166,6 +194,13 @@ enum Outcome {
     },
     ObjectAppeared {
         object_id: u32,
+    },
+    ObjectDisappeared {
+        object_id: u32,
+    },
+    ObjectInRange {
+        object_id: u32,
+        distance: u32,
     },
     EffectApplied {
         icon: u16,
@@ -213,6 +248,21 @@ fn map_id(snapshot: &ClientSnapshot) -> Option<u32> {
     Some(snapshot.character.as_ref()?.location.as_ref()?.id)
 }
 
+// Find an ID in one observation but not the other. Most updates leave membership unchanged.
+fn first_missing(from: &[WorldObject], other: &[WorldObject]) -> Option<u32> {
+    if from
+        .iter()
+        .map(WorldObject::id)
+        .eq(other.iter().map(WorldObject::id))
+    {
+        return None;
+    }
+    let ids: HashSet<_> = other.iter().map(WorldObject::id).collect();
+    from.iter()
+        .map(WorldObject::id)
+        .find(|id| !ids.contains(id))
+}
+
 impl Condition {
     fn validate(&self, pid: u32, initial: &ClientSnapshot) -> Result<(), ApiError> {
         let invalid =
@@ -221,7 +271,7 @@ impl Condition {
             Self::Arrived { x, y } => {
                 movement::validate_destination(pid, initial, Destination { x, y })
             }
-            Self::MapChanged {} if map_id(initial).is_none() => {
+            Self::MapChanged {} | Self::ObjectInRange { .. } if map_id(initial).is_none() => {
                 Err(invalid("A starting map is required"))
             }
             Self::HealthBelow { threshold: 0 } | Self::ManaBelow { threshold: 0 } => {
@@ -295,6 +345,9 @@ impl Condition {
                     },
                 )
             }
+            Self::FieldMapOpened {} => Some(Outcome::FieldMapOpened {
+                field_map_revision: current.active_field_map.as_ref()?.revision,
+            }),
             Self::DialogOpened {} => Some(Outcome::DialogOpened {
                 dialog_revision: current.dialog.as_ref()?.revision,
             }),
@@ -345,21 +398,29 @@ impl Condition {
                 let objects = current.objects.as_ref()?;
                 let object_id = match object_id {
                     Some(id) => objects.iter().find(|o| o.id() == id)?.id(),
-                    None => {
-                        let before = previous?.objects.as_ref()?;
-                        // Movement and profile updates do not change membership.
-                        if before
-                            .iter()
-                            .map(WorldObject::id)
-                            .eq(objects.iter().map(WorldObject::id))
-                        {
-                            return None;
-                        }
-                        let ids: HashSet<_> = before.iter().map(WorldObject::id).collect();
-                        objects.iter().find(|o| !ids.contains(&o.id()))?.id()
-                    }
+                    None => first_missing(objects, previous?.objects.as_deref()?)?,
                 };
                 Some(Outcome::ObjectAppeared { object_id })
+            }
+            Self::ObjectDisappeared { object_id } => {
+                let objects = current.objects.as_deref()?;
+                let object_id = match object_id {
+                    Some(id) => {
+                        (!objects.iter().any(|o| o.id() == id.get())).then_some(id.get())?
+                    }
+                    None => first_missing(previous?.objects.as_deref()?, objects)?,
+                };
+                Some(Outcome::ObjectDisappeared { object_id })
+            }
+            Self::ObjectInRange {
+                object_id,
+                distance,
+            } => {
+                let actual = navigation::object_distance(current, object_id.get())?;
+                (actual <= u32::from(distance)).then_some(Outcome::ObjectInRange {
+                    object_id: object_id.get(),
+                    distance: actual,
+                })
             }
             Self::EffectApplied { icon } => {
                 let effects = character?.effects.as_ref()?;
@@ -426,7 +487,8 @@ impl Condition {
                 )
             }
             Self::InGame {} => Some(Outcome::InGame),
-            Self::SpellFinished { .. }
+            Self::WalkingStopped { .. }
+            | Self::SpellFinished { .. }
             | Self::MessageReceived { .. }
             | Self::SkillReady(_)
             | Self::SpellReady(_) => None,
@@ -500,7 +562,7 @@ pub(super) async fn next_event(
     }
 }
 
-// Instant spells and individual messages may never appear in a snapshot.
+// Walk stop reasons, instant spells and individual messages require ordered events.
 async fn match_event(
     mut events: broadcast::Receiver<PublishedEvent>,
     identity: ClientIdentity,
@@ -511,6 +573,30 @@ async fn match_event(
         let (event, observed_at) = next_event(&mut events, identity, baseline).await?;
         let observation = EventObservation::new(identity.pid, identity, &event);
         let outcome = match (condition, event.update) {
+            (
+                Condition::WalkingStopped { command_id },
+                StateUpdate::Movement(MovementUpdate::Stopped {
+                    source,
+                    current,
+                    destination,
+                    reached_destination,
+                    reason,
+                }),
+            ) => {
+                let source = ActionSource::from(source);
+                if let Some(expected) = command_id
+                    && !matches!(source, ActionSource::Command { command_id } if command_id == expected.get())
+                {
+                    continue;
+                }
+                Outcome::WalkingStopped {
+                    source,
+                    current: current.into(),
+                    destination: destination.map(Into::into),
+                    reached_destination,
+                    reason: reason.into(),
+                }
+            }
             (Condition::SpellFinished { slot: filter }, StateUpdate::Ability(update)) => {
                 let (slot, outcome) = match update {
                     AbilityUpdate::SpellCast { slot, .. } => (slot, "cast"),
@@ -577,8 +663,10 @@ async fn observe(
         {
             continue;
         }
-        if matches!(condition, Condition::Arrived { .. })
-            && let Some(id) = map_id(current)
+        if matches!(
+            condition,
+            Condition::Arrived { .. } | Condition::ObjectInRange { .. }
+        ) && let Some(id) = map_id(current)
             && Some(id) != starting_map
         {
             return Err(ApiError::new(
@@ -623,7 +711,9 @@ pub(super) async fn run(
     let state = &server.state;
     let events = matches!(
         args.condition,
-        Condition::SpellFinished { .. } | Condition::MessageReceived { .. }
+        Condition::WalkingStopped { .. }
+            | Condition::SpellFinished { .. }
+            | Condition::MessageReceived { .. }
     )
     .then(|| state.subscribe());
     let (registry, changes) = state.subscribe_observations();

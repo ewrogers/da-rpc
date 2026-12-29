@@ -468,23 +468,20 @@ impl ClientSnapshot {
                     character.is_casting = is_casting;
                 }
             }
-            StateUpdate::Movement(update) => {
-                if matches!(update, MovementUpdate::Obstructed { .. }) {
-                    return Ok(());
+            StateUpdate::Movement(MovementUpdate::Obstructed { .. }) => {}
+            StateUpdate::Movement(
+                update @ (MovementUpdate::Started {
+                    source, current, ..
                 }
+                | MovementUpdate::Stopped {
+                    source, current, ..
+                }),
+            ) => {
                 let character = self
                     .character
                     .as_mut()
                     .ok_or(ApplyEventError::CharacterUnavailable)?;
-                let (source, current, is_walking) = match update {
-                    MovementUpdate::Started {
-                        source, current, ..
-                    } => (source, current, true),
-                    MovementUpdate::Stopped {
-                        source, current, ..
-                    } => (source, current, false),
-                    MovementUpdate::Obstructed { .. } => unreachable!(),
-                };
+                let is_walking = matches!(update, MovementUpdate::Started { .. });
                 character.is_walking = is_walking;
                 character.movement_source = is_walking.then_some(source);
                 let location = character
@@ -1104,6 +1101,40 @@ mod tests {
             legend: None,
             planned_route: None,
         }
+    }
+
+    #[test]
+    fn obstruction_advances_the_event_sequence_without_changing_position() {
+        let mut snapshot = empty_snapshot(ClientLifecycle::InGame);
+        snapshot
+            .apply_event(StateEvent {
+                sequence: 2,
+                revision: 2,
+                tick_ms: 20,
+                update: StateUpdate::Movement(MovementUpdate::Obstructed {
+                    source: ActionSource::Client,
+                    map_id: 1,
+                    current: TilePosition { x: 1, y: 2 },
+                    attempted: TilePosition { x: 2, y: 2 },
+                    direction: Direction::East,
+                    destination: None,
+                    mode: WalkMode::Direct,
+                }),
+            })
+            .unwrap();
+        assert_eq!(snapshot.event_sequence, 2);
+        assert_eq!(snapshot.revision, 2);
+        assert_eq!(snapshot.updated_tick_ms, 20);
+        assert!(snapshot.character.is_none());
+        snapshot
+            .apply_event(StateEvent {
+                sequence: 3,
+                revision: 3,
+                tick_ms: 30,
+                update: StateUpdate::Action(ActionUpdate::ItemUsed { slot: 1 }),
+            })
+            .unwrap();
+        assert_eq!(snapshot.event_sequence, 3);
     }
 
     #[test]

@@ -33,7 +33,18 @@ pub(crate) async fn dismiss(
     request: Result<Json<MessageDialogDismissOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = super::fresh_snapshot(&state, &identifier).await?;
+    dismiss_by_id(&state, &identifier, request.revision, request.id)
+        .await
+        .map(action_response)
+}
+
+pub(crate) async fn dismiss_by_id(
+    state: &ApiState,
+    identifier: &str,
+    revision: u32,
+    id: u32,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = super::fresh_snapshot(state, identifier).await?;
     if snapshot.lifecycle != ClientLifecycle::InGame {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -43,7 +54,7 @@ pub(crate) async fn dismiss(
         ));
     }
     let dialogs = &snapshot.message_dialogs;
-    if dialogs.revision != request.revision {
+    if dialogs.revision != revision {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "stale_message_dialogs",
@@ -51,7 +62,7 @@ pub(crate) async fn dismiss(
             Some(pid),
         ));
     }
-    if !dialogs.dialogs.iter().any(|dialog| dialog.id == request.id) {
+    if !dialogs.dialogs.iter().any(|dialog| dialog.id == id) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "invalid_message_dialog",
@@ -59,14 +70,11 @@ pub(crate) async fn dismiss(
             Some(pid),
         ));
     }
-    submit_action(
-        &state,
+    execute_action(
+        state,
         pid,
         identity,
-        ProtocolKind::DismissMessageDialog(MessageDialogCommand {
-            revision: request.revision,
-            id: request.id,
-        }),
+        ProtocolKind::DismissMessageDialog(MessageDialogCommand { revision, id }),
     )
     .await
 }

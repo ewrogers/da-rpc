@@ -119,11 +119,37 @@ async fn current_conditions_match_without_another_event_or_command() {
 }
 
 #[tokio::test]
+async fn dialog_changed_skips_pending_pages_and_handles_close_and_fast_replies() {
+    let args = json!({"client":"42","condition":"dialog_changed","revision":7,"timeout_ms":500});
+    let mut pending = game_snapshot();
+    let dialog = pending.dialog.as_mut().unwrap();
+    dialog.response_pending = true;
+    dialog.revision = 8;
+    let mut next = game_snapshot();
+    next.dialog.as_mut().unwrap().revision = 9;
+    let data = wait_during(
+        args.clone(),
+        vec![replacement(pending), replacement(next.clone())],
+    )
+    .await;
+    assert_eq!(data["dialog_revision"], 9, "{data}");
+    let app = enabled(state_with_snapshot(next));
+    let fast = call(&app, "wait_for", args.clone()).await;
+    assert_eq!(fast["structuredContent"]["dialog_revision"], 9);
+    let mut closed = game_snapshot();
+    closed.dialog = None;
+    let data = wait_during(args, vec![replacement(closed)]).await;
+    assert_eq!(data["condition"], "dialog_changed");
+    assert_eq!(data.get("dialog_revision"), Some(&Value::Null));
+}
+
+#[tokio::test]
 async fn waiting_for_changes_never_matches_the_initial_state_and_releases_subscriptions() {
     let state = state();
     let app = enabled(state.clone());
     for mut args in [
         json!({"condition":"health_below","threshold":80}),
+        json!({"condition":"dialog_changed","revision":7}),
         json!({"condition":"inventory_changed"}),
         json!({"condition":"map_changed"}),
         json!({"condition":"spell_finished"}),
@@ -279,6 +305,8 @@ async fn invalid_or_extraneous_condition_fields_are_rejected() {
         json!({"condition":"in_game","timeout_ms":60001}),
         json!({"condition":"in_game","x":2}),
         json!({"condition":"made_up"}),
+        json!({"condition":"dialog_changed"}),
+        json!({"condition":"dialog_changed","revision":0}),
     ] {
         args["client"] = json!("42");
         let reply = rpc(
@@ -327,6 +355,7 @@ async fn disconnect_and_stale_data_interrupt_waits_and_reject_further_reads() {
         for (tool, args) in [
             ("get_snapshot", json!({"client":"42"})),
             ("get_nearby_objects", json!({"client":"42"})),
+            ("get_dialog", json!({"client":"42"})),
             ("wait_for", json!({"client":"42","condition":"in_game"})),
         ] {
             let result = call(&app, tool, args).await;

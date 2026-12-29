@@ -2,7 +2,7 @@
 
 use super::{ApiError, ApiState, snapshot};
 use crate::{
-    api::{invalid_object_query, resolve_client},
+    api::invalid_object_query,
     state::{Direction, ObservationMetadata, PlayerVisual, WorldObject, WorldObjectKind},
 };
 use darpc_model::WorldObject as ModelObject;
@@ -109,13 +109,10 @@ pub(super) fn read(state: &ApiState, query: &NearbyQuery) -> Result<NearbyObject
             "types must contain one to four object kinds",
         ));
     }
-    let registry = state.snapshot();
-    let client = resolve_client(&registry, &query.client)?;
-    snapshot::connected(client)?;
-    let current = snapshot::current(client)?;
+    let (identity, current) = snapshot::resolve(state, &query.client)?;
     let self_id = current.character.as_ref().and_then(|c| c.id);
     Ok(NearbyObjects {
-        observation: ObservationMetadata::from_model(client.pid, current),
+        observation: ObservationMetadata::from_model(identity.pid, &current),
         objects: current.objects.as_ref().map(|objects| {
             objects
                 .iter()

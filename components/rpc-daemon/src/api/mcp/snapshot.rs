@@ -58,14 +58,20 @@ pub(super) fn current(client: &ClientSnapshot) -> Result<&Arc<GameSnapshot>, Api
         })
 }
 
-pub(super) fn read(state: &ApiState, selector: &str) -> Result<Snapshot, ApiError> {
+pub(super) fn resolve(
+    state: &ApiState,
+    selector: &str,
+) -> Result<(ClientIdentity, Arc<GameSnapshot>), ApiError> {
     let registry = state.snapshot();
     let client = resolve_client(&registry, selector)?;
-    let identity = connected(client)?;
-    let snapshot = current(client)?;
+    Ok((connected(client)?, Arc::clone(current(client)?)))
+}
+
+pub(super) fn read(state: &ApiState, selector: &str) -> Result<Snapshot, ApiError> {
+    let (identity, snapshot) = resolve(state, selector)?;
     Ok(Snapshot {
         instance_id: hex(&identity.dll_instance_id),
-        status: GameStatus::from_model(client.pid, snapshot),
+        status: GameStatus::from_model(identity.pid, &snapshot),
         effects: snapshot
             .character
             .as_ref()

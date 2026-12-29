@@ -129,8 +129,15 @@ pub(super) async fn client_message_dialogs(
     Path(identifier): Path<String>,
     State(state): State<ApiState>,
 ) -> Result<Json<MessageDialogsSnapshot>, ApiError> {
-    let (pid, _, snapshot) = crate::commands::recent_snapshot(&state, &identifier).await?;
-    Ok(Json(MessageDialogsSnapshot::from_model(pid, &snapshot)))
+    read_message_dialogs(&state, &identifier).await.map(Json)
+}
+
+pub(super) async fn read_message_dialogs(
+    state: &ApiState,
+    identifier: &str,
+) -> Result<MessageDialogsSnapshot, ApiError> {
+    let (pid, _, snapshot) = crate::commands::recent_snapshot(state, identifier).await?;
+    Ok(MessageDialogsSnapshot::from_model(pid, &snapshot))
 }
 
 #[utoipa::path(

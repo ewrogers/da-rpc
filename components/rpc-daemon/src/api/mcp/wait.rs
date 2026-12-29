@@ -50,6 +50,11 @@ enum Condition {
     },
     /// A current NPC dialog is open.
     DialogOpened {},
+    /// The given NPC page closed or a different page is ready for a response.
+    DialogChanged {
+        /// The dialog.revision of the page you answered.
+        revision: std::num::NonZeroU32,
+    },
     /// The map ID changes after this call starts.
     MapChanged {},
     /// The contents of the observed inventory change.
@@ -85,6 +90,7 @@ pub(super) struct WaitResult {
 enum Outcome {
     Arrived { map_id: u32, x: i32, y: i32 },
     DialogOpened { dialog_revision: u32 },
+    DialogChanged { dialog_revision: Option<u32> },
     MapChanged { previous_map_id: u32, map_id: u32 },
     InventoryChanged,
     ObjectAppeared { object_id: u32 },
@@ -143,6 +149,15 @@ impl Condition {
             Self::DialogOpened {} => Some(Outcome::DialogOpened {
                 dialog_revision: current.dialog.as_ref()?.revision,
             }),
+            Self::DialogChanged { revision } => {
+                let page = current.dialog.as_ref();
+                if page.is_some_and(|d| d.revision == revision.get() || d.response_pending) {
+                    return None;
+                }
+                Some(Outcome::DialogChanged {
+                    dialog_revision: page.map(|d| d.revision),
+                })
+            }
             Self::MapChanged {} => {
                 let previous_map_id = starting_map?;
                 let map_id = map_id(current)?;

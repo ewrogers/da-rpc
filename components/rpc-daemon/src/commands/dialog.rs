@@ -1,6 +1,7 @@
 use super::*;
 use darpc_model::{CreatureKind, DialogInteraction, WorldObject};
 use darpc_protocol::{DialogAction, DialogCommand, DialogText};
+use rmcp::schemars;
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -10,9 +11,10 @@ pub(crate) struct InteractOptions {
     target: ObjectTarget,
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema)]
 #[serde(untagged)]
-enum ObjectTarget {
+#[schemars(inline)]
+pub(crate) enum ObjectTarget {
     Name(String),
     Id(u32),
 }
@@ -51,6 +53,27 @@ pub(crate) struct DialogRevisionOptions {
     revision: u32,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum DialogResponse {
+    /// Choose a row by its original zero-based index.
+    Select {
+        index: u16,
+        /// Defaults to one. Check available_quantity before selecting more.
+        #[serde(default = "one")]
+        #[schemars(range(min = 1))]
+        quantity: u8,
+    },
+    /// Answer a text prompt with ASCII text within the page's byte limit.
+    Input {
+        #[schemars(length(min = 1, max = darpc_protocol::MAX_DIALOG_INPUT_LEN))]
+        input: String,
+    },
+    Previous {},
+    Next {},
+    Close {},
+}
+
 /// Starts a conversation with a visible Mundane through the native client.
 #[utoipa::path(post, path = "/clients/{client}/interact", params(("client" = String, Path)), request_body = InteractOptions, responses((status = 200, body = CommandStatus), (status = 202, body = CommandStatus), (status = 400, body = crate::api::ErrorState), (status = 409, body = crate::api::ErrorState)))]
 pub(crate) async fn interact(
@@ -59,9 +82,19 @@ pub(crate) async fn interact(
     request: Result<Json<InteractOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let id = resolve_target(pid, &snapshot, &request.target)?;
-    submit_action(&state, pid, identity, ProtocolKind::Interact(id)).await
+    start_conversation(&state, &identifier, request.target)
+        .await
+        .map(action_response)
+}
+
+pub(crate) async fn start_conversation(
+    state: &ApiState,
+    identifier: &str,
+    target: ObjectTarget,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = action_client(state, identifier)?;
+    let id = resolve_target(pid, &snapshot, &target)?;
+    execute_action(state, pid, identity, ProtocolKind::Interact(id)).await
 }
 
 /// Selects a zero-based row from the current dialog.
@@ -72,29 +105,13 @@ pub(crate) async fn select(
     request: Result<Json<DialogSelectOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let dialog = dialog(pid, &snapshot, request.revision, false)?;
-    if request.quantity == 0
-        || !valid_selection(&dialog.interaction, request.index, request.quantity)
-    {
-        return Err(bad_request(
-            pid,
-            "index or quantity is invalid for the current dialog",
-        ));
-    }
-    submit_action(
-        &state,
-        pid,
-        identity,
-        ProtocolKind::Dialog(DialogCommand {
-            revision: request.revision,
-            action: DialogAction::Select {
-                index: request.index,
-                quantity: request.quantity,
-            },
-        }),
-    )
-    .await
+    let response = DialogResponse::Select {
+        index: request.index,
+        quantity: request.quantity,
+    };
+    respond(&state, &identifier, request.revision, response)
+        .await
+        .map(action_response)
 }
 
 /// Submits text to the current dialog prompt.
@@ -105,35 +122,12 @@ pub(crate) async fn input(
     request: Result<Json<DialogInputOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let dialog = dialog(pid, &snapshot, request.revision, false)?;
-    let DialogInteraction::Input(input) = &dialog.interaction else {
-        return Err(bad_request(
-            pid,
-            "the current dialog does not accept text input",
-        ));
+    let response = DialogResponse::Input {
+        input: request.input,
     };
-    if request.input.is_empty()
-        || request.input.len() > usize::from(input.maximum_bytes)
-        || request.input.as_bytes().contains(&0)
-    {
-        return Err(bad_request(
-            pid,
-            "input is empty or exceeds the current dialog limit",
-        ));
-    }
-    let input = DialogText::new(&request.input)
-        .ok_or_else(|| bad_request(pid, "input is invalid for a client dialog"))?;
-    submit_action(
-        &state,
-        pid,
-        identity,
-        ProtocolKind::Dialog(DialogCommand {
-            revision: request.revision,
-            action: DialogAction::Input(input),
-        }),
-    )
-    .await
+    respond(&state, &identifier, request.revision, response)
+        .await
+        .map(action_response)
 }
 
 /// Navigates to the previous pursuit page when available.
@@ -143,7 +137,15 @@ pub(crate) async fn previous(
     Path(identifier): Path<String>,
     request: Result<Json<DialogRevisionOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
-    navigate(state, identifier, request, true).await
+    let Json(request) = action_request(request)?;
+    respond(
+        &state,
+        &identifier,
+        request.revision,
+        DialogResponse::Previous {},
+    )
+    .await
+    .map(action_response)
 }
 
 /// Navigates to the next pursuit page when available.
@@ -153,7 +155,15 @@ pub(crate) async fn next(
     Path(identifier): Path<String>,
     request: Result<Json<DialogRevisionOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
-    navigate(state, identifier, request, false).await
+    let Json(request) = action_request(request)?;
+    respond(
+        &state,
+        &identifier,
+        request.revision,
+        DialogResponse::Next {},
+    )
+    .await
+    .map(action_response)
 }
 
 /// Closes the current dialog through its native client action.
@@ -164,53 +174,70 @@ pub(crate) async fn close(
     request: Result<Json<DialogRevisionOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let dialog = dialog(pid, &snapshot, request.revision, true)?;
-    if !dialog.navigation.close {
-        return Err(bad_request(pid, "the current dialog cannot be closed"));
-    }
-    submit_action(
+    respond(
         &state,
-        pid,
-        identity,
-        ProtocolKind::Dialog(DialogCommand {
-            revision: request.revision,
-            action: DialogAction::Close,
-        }),
+        &identifier,
+        request.revision,
+        DialogResponse::Close {},
     )
     .await
+    .map(action_response)
 }
 
-async fn navigate(
-    state: ApiState,
-    identifier: String,
-    request: Result<Json<DialogRevisionOptions>, JsonRejection>,
-    previous: bool,
-) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
-    let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let dialog = dialog(pid, &snapshot, request.revision, false)?;
-    let allowed = if previous {
-        dialog.navigation.previous
-    } else {
-        dialog.navigation.next
+pub(crate) async fn respond(
+    state: &ApiState,
+    identifier: &str,
+    revision: u32,
+    response: DialogResponse,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = action_client(state, identifier)?;
+    let allow_pending = matches!(response, DialogResponse::Close {});
+    let page = dialog(pid, &snapshot, revision, allow_pending)?;
+    let action = match response {
+        DialogResponse::Select { index, quantity } => {
+            if quantity == 0 || !valid_selection(&page.interaction, index, quantity) {
+                return Err(bad_request(
+                    pid,
+                    "index or quantity is invalid for the current dialog",
+                ));
+            }
+            DialogAction::Select { index, quantity }
+        }
+        DialogResponse::Input { input } => {
+            let DialogInteraction::Input(prompt) = &page.interaction else {
+                return Err(bad_request(
+                    pid,
+                    "the current dialog does not accept text input",
+                ));
+            };
+            if input.is_empty()
+                || input.len() > usize::from(prompt.maximum_bytes)
+                || input.as_bytes().contains(&0)
+            {
+                return Err(bad_request(
+                    pid,
+                    "input is empty or exceeds the current dialog limit",
+                ));
+            }
+            let text = DialogText::new(&input)
+                .ok_or_else(|| bad_request(pid, "input is invalid for a client dialog"))?;
+            DialogAction::Input(text)
+        }
+        DialogResponse::Previous {} if page.navigation.previous => DialogAction::Previous,
+        DialogResponse::Next {} if page.navigation.next => DialogAction::Next,
+        DialogResponse::Previous {} | DialogResponse::Next {} => {
+            return Err(bad_request(pid, "the requested navigation is unavailable"));
+        }
+        DialogResponse::Close {} if page.navigation.close => DialogAction::Close,
+        DialogResponse::Close {} => {
+            return Err(bad_request(pid, "the current dialog cannot be closed"));
+        }
     };
-    if !allowed {
-        return Err(bad_request(pid, "the requested navigation is unavailable"));
-    }
-    let action = if previous {
-        DialogAction::Previous
-    } else {
-        DialogAction::Next
-    };
-    submit_action(
-        &state,
+    execute_action(
+        state,
         pid,
         identity,
-        ProtocolKind::Dialog(DialogCommand {
-            revision: request.revision,
-            action,
-        }),
+        ProtocolKind::Dialog(DialogCommand { revision, action }),
     )
     .await
 }

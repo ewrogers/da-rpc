@@ -3,6 +3,7 @@ use crate::{api::router_with_shutdown, commands::ClientOperation, shutdown::Shut
 use axum::Router;
 use serde_json::json;
 
+mod dialogs;
 mod nearby;
 mod observations;
 
@@ -81,9 +82,32 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
     let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
-    for name in ["get_snapshot", "get_nearby_objects", "wait_for"] {
+    for name in [
+        "get_snapshot",
+        "get_nearby_objects",
+        "wait_for",
+        "get_message_dialogs",
+    ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], true);
     }
+    for name in ["interact", "respond_dialog", "dismiss_dialog"] {
+        assert_eq!(find(name)["annotations"]["readOnlyHint"], false);
+    }
+    let respond = &find("respond_dialog")["inputSchema"];
+    assert_eq!(respond["oneOf"].as_array().unwrap().len(), 5);
+    let select = respond["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["properties"]["action"]["const"] == "select")
+        .unwrap();
+    assert_eq!(select["properties"]["quantity"]["default"], 1);
+    assert_eq!(respond["unevaluatedProperties"], false);
+    assert_eq!(respond["properties"]["revision"]["minimum"], 1);
+    assert_eq!(
+        find("dismiss_dialog")["inputSchema"]["additionalProperties"],
+        false
+    );
     let nearby = &find("get_nearby_objects")["inputSchema"];
     assert_eq!(nearby["required"], json!(["client"]));
     assert_eq!(nearby["properties"]["detail"]["default"], "compact");
@@ -96,7 +120,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 9);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 10);
     assert_eq!(wait["properties"]["timeout_ms"]["maximum"], 60_000);
     assert_eq!(wait["properties"]["timeout_ms"]["default"], 10_000);
     assert_eq!(find("capture_frame")["annotations"]["readOnlyHint"], true);

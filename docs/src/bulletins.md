@@ -168,10 +168,12 @@ duplicate. Storage is bounded. `truncated: true` means the client delivered
 more sections or entries than daRPC could retain. Callers should not interpret
 truncation as the server's end of history.
 
-Loading older entries and scrolling are separate actions. `load_older` extends
-server-backed state; `scroll` changes the native viewport. An application can
-load until `exhausted`, then use the retained entries and viewport to drive its
-own UI.
+`load_older` requests another page from the server. `scroll` sets the active
+view's vertical position. Use an absolute position from `0` (top) through
+`viewport.maximum` (bottom), inclusive. The client checks the new position
+immediately. If the control did not apply it, the command returns
+`invalid_state`. Read `viewport.position` on the updated view to confirm the
+result.
 
 Examples:
 

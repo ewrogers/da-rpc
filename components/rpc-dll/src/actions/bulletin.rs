@@ -1,6 +1,7 @@
 use super::{module_base, network, read};
 use crate::bulletin::{
-    RawBulletin, VIEW_BOARD_COMPOSE, VIEW_ENTRIES, VIEW_ENTRY, VIEW_MAIL_COMPOSE, VIEW_SECTIONS,
+    RawBulletin, SCROLL_AXIS, VIEW_BOARD_COMPOSE, VIEW_ENTRIES, VIEW_ENTRY, VIEW_MAIL_COMPOSE,
+    VIEW_SECTIONS,
 };
 use crate::process_memory::read_pointer32;
 use darpc_game_client::{
@@ -29,7 +30,6 @@ const LIST_MODEL_COUNT_OFFSET: usize = 0x14;
 const LIST_SELECTION_OFFSET: usize = 0x1C0;
 const CONTROL_GET_VTABLE_OFFSET: usize = 0x0C;
 const MAX_DIALOG_CONTROLS: i32 = 64;
-const SCROLL_AXIS: i32 = 0;
 
 type SessionFn = unsafe extern "thiscall" fn(*mut c_void) -> u32;
 type OpenArticleComposeFn = unsafe extern "thiscall" fn(*mut c_void) -> *mut c_void;
@@ -39,8 +39,9 @@ type ListItemFn = unsafe extern "thiscall" fn(*mut c_void, i32) -> *mut c_void;
 type ListSelectFn = unsafe extern "thiscall" fn(*mut c_void, i32) -> u32;
 type TextCopyFn = unsafe extern "thiscall" fn(*mut c_void, *mut u8, i16) -> i16;
 type TextSetFn = unsafe extern "thiscall" fn(*mut c_void, *const u8) -> u32;
-type ScrollGetFn = unsafe extern "thiscall" fn(*mut c_void, i32) -> i32;
-type ScrollSetFn = unsafe extern "thiscall" fn(*mut c_void, i32, i32) -> u32;
+type ScrollGetFn = unsafe extern "thiscall" fn(*mut c_void, u8) -> i32;
+// The 7.41 setter takes the full position before the byte-sized scrollbar selector.
+type ScrollSetFn = unsafe extern "thiscall" fn(*mut c_void, i32, u8);
 
 pub(super) fn submit(command: BulletinCommand) -> Result<(), CommandFailure> {
     validate_revision(command)?;
@@ -376,19 +377,18 @@ fn scroll(position: i32) -> Result<(), CommandFailure> {
     let index = dialog.kind.scroll_control();
     let control = control(dialog.pointer, index)?;
     let maximum = scroll_max(dialog.module_base, control)?;
-    if position < 0 || position > maximum {
-        return Err(CommandFailure::InvalidArguments);
-    }
-    // SAFETY: the exact live bulletin dialog, control lookup, supported client
-    // fingerprint, and main-thread command boundary establish this control ABI.
-    unsafe {
-        function::<ScrollSetFn>(dialog.module_base, BULLETIN_SCROLL_SET_RVA)(
-            control as *mut c_void,
-            SCROLL_AXIS,
-            position,
-        );
-    }
-    Ok(())
+    crate::bulletin::scroll_viewport(position, maximum, |position, axis| {
+        // SAFETY: the exact live bulletin dialog, control lookup, supported client
+        // fingerprint, and main-thread command boundary establish this control ABI.
+        unsafe {
+            function::<ScrollSetFn>(dialog.module_base, BULLETIN_SCROLL_SET_RVA)(
+                control as *mut c_void,
+                position,
+                axis,
+            );
+        }
+        scroll_position(dialog.module_base, control)
+    })
 }
 
 fn select_id(kind: DialogKind, wanted: i16) -> Result<(), CommandFailure> {
@@ -425,7 +425,7 @@ fn select_id(kind: DialogKind, wanted: i16) -> Result<(), CommandFailure> {
 
 fn observe_viewport(raw: &mut RawBulletin, control: usize) -> Result<bool, ()> {
     let module_base = module_base().map_err(|_| ())?;
-    let position = scroll_position(module_base, control).map_err(|_| ())?;
+    let position = scroll_position(module_base, control);
     let maximum = scroll_max(module_base, control).map_err(|_| ())?;
     Ok(raw.set_viewport(position, maximum))
 }
@@ -658,14 +658,14 @@ fn set_control_text(
     Ok(())
 }
 
-fn scroll_position(module_base: usize, control: usize) -> Result<i32, CommandFailure> {
+fn scroll_position(module_base: usize, control: usize) -> i32 {
     // SAFETY: the control is a validated bulletin scroll control.
-    Ok(unsafe {
+    unsafe {
         function::<ScrollGetFn>(module_base, BULLETIN_SCROLL_POSITION_RVA)(
             control as *mut c_void,
             SCROLL_AXIS,
         )
-    })
+    }
 }
 
 fn scroll_max(module_base: usize, control: usize) -> Result<i32, CommandFailure> {

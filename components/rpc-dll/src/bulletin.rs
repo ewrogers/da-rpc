@@ -6,6 +6,7 @@ use darpc_model::{
     BulletinOperationResult, BulletinPagination, BulletinSection, BulletinSectionKind,
     BulletinSource, BulletinState, BulletinUpdate, BulletinView, BulletinViewport,
 };
+use darpc_protocol::CommandFailure;
 use std::{
     cell::UnsafeCell,
     sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
@@ -17,6 +18,7 @@ pub(crate) const MAX_BULLETIN_TEXT_BYTES: usize = 255;
 pub(crate) const MAX_BULLETIN_BODY_BYTES: usize = darpc_protocol::MAX_BULLETIN_BODY_LEN;
 const EVENT_SLOTS: usize = 4;
 const PANE_OBSERVATION_INTERVAL_MS: u32 = 100;
+pub(crate) const SCROLL_AXIS: u8 = 0;
 const NO_ID: i16 = -1;
 const SLOT_EMPTY: u8 = 0;
 const SLOT_WRITING: u8 = 1;
@@ -590,6 +592,20 @@ pub(crate) fn current_revision() -> Option<u32> {
     current_mut().active().then_some(current_mut().revision)
 }
 
+pub(crate) fn scroll_viewport(
+    position: i32,
+    maximum: i32,
+    set_and_read: impl FnOnce(i32, u8) -> i32,
+) -> Result<(), CommandFailure> {
+    if !(0..=maximum).contains(&position) {
+        return Err(CommandFailure::InvalidArguments);
+    }
+    if set_and_read(position, SCROLL_AXIS) != position {
+        return Err(CommandFailure::InvalidState);
+    }
+    Ok(())
+}
+
 pub(crate) fn with_current<T>(operation: impl FnOnce(&RawBulletin) -> T) -> Option<T> {
     let current = current_mut();
     current.active().then(|| operation(current))
@@ -1088,6 +1104,31 @@ mod tests {
     use std::sync::Mutex;
 
     static LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn scroll_sets_the_requested_position_on_the_vertical_bar() {
+        for requested in [4, 300, 0] {
+            let result = scroll_viewport(requested, 300, |position, axis| {
+                assert_eq!((position, axis), (requested, 0));
+                position
+            });
+            assert_eq!(result, Ok(()));
+        }
+    }
+
+    #[test]
+    fn scroll_rejects_invalid_positions_and_unapplied_changes() {
+        for position in [-1, 33] {
+            assert_eq!(
+                scroll_viewport(position, 32, |_, _| panic!("unexpected scroll")),
+                Err(CommandFailure::InvalidArguments)
+            );
+        }
+        assert_eq!(
+            scroll_viewport(4, 32, |_, _| 0),
+            Err(CommandFailure::InvalidState)
+        );
+    }
 
     fn list_packet(last_id: i16) -> Vec<u8> {
         let mut body = vec![0x31, 2, 1, 0, 7, 5, b'B', b'o', b'a', b'r', b'd', 2];

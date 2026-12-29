@@ -1,0 +1,401 @@
+//! Read-only, bounded waits on a single connected client.
+
+use super::{ApiError, Destination, Server, movement, snapshot};
+use crate::{
+    api::resolve_client,
+    registry::{ClientIdentity, RegistrySnapshot},
+    stream::{EventObservation, PublishedEvent},
+};
+use axum::http::StatusCode;
+use darpc_model::{
+    AbilityUpdate, ClientLifecycle, ClientSnapshot, SequenceNumber, StateUpdate, WorldObject,
+};
+use darpc_protocol::SpellSlot;
+use rmcp::{
+    schemars,
+    service::{RequestContext, RoleServer},
+};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use tokio::{sync::broadcast, time::Instant};
+
+const MAX_TIMEOUT_MS: u32 = 60_000;
+
+const fn default_timeout_ms() -> u32 {
+    10_000
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[schemars(extend("unevaluatedProperties" = false))]
+pub(super) struct WaitFor {
+    /// PID as a string, or a unique connected in-game character name.
+    client: String,
+    /// Maximum total wait in milliseconds.
+    #[serde(default = "default_timeout_ms")]
+    #[schemars(range(min = 1, max = MAX_TIMEOUT_MS))]
+    timeout_ms: u32,
+    #[serde(flatten)]
+    condition: Condition,
+}
+
+#[derive(Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "condition", rename_all = "snake_case", deny_unknown_fields)]
+enum Condition {
+    /// Stopped at this zero-based tile on the starting map.
+    Arrived {
+        #[schemars(range(min = 0))]
+        x: i32,
+        #[schemars(range(min = 0))]
+        y: i32,
+    },
+    /// A current NPC dialog is open.
+    DialogOpened {},
+    /// The map ID changes after this call starts.
+    MapChanged {},
+    /// The contents of the observed inventory change.
+    InventoryChanged {},
+    /// A specific object is visible, or any new object if omitted.
+    ObjectAppeared { object_id: Option<u32> },
+    /// A specific icon is active, or any newly active icon if omitted.
+    EffectApplied { icon: Option<u16> },
+    /// The next local spell cast or cancellation, optionally for one spellbook slot.
+    SpellFinished {
+        #[schemars(range(min = 1, max = darpc_protocol::MAX_SPELL_SLOT))]
+        slot: Option<u8>,
+    },
+    /// Current health is strictly below this absolute hit point count.
+    HealthBelow {
+        #[schemars(range(min = 1))]
+        threshold: u32,
+    },
+    /// The client lifecycle is in_game.
+    InGame {},
+}
+
+#[derive(Serialize)]
+pub(super) struct WaitResult {
+    observation: EventObservation,
+    elapsed_ms: u128,
+    #[serde(flatten)]
+    outcome: Outcome,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "condition", rename_all = "snake_case")]
+enum Outcome {
+    Arrived { map_id: u32, x: i32, y: i32 },
+    DialogOpened { dialog_revision: u32 },
+    MapChanged { previous_map_id: u32, map_id: u32 },
+    InventoryChanged,
+    ObjectAppeared { object_id: u32 },
+    EffectApplied { icon: u16 },
+    SpellFinished { slot: u8, outcome: &'static str },
+    HealthBelow { health: u32 },
+    InGame,
+}
+
+fn map_id(snapshot: &ClientSnapshot) -> Option<u32> {
+    Some(snapshot.character.as_ref()?.location.as_ref()?.id)
+}
+
+impl Condition {
+    fn validate(self, pid: u32, initial: &ClientSnapshot) -> Result<(), ApiError> {
+        let invalid =
+            |message| ApiError::new(StatusCode::BAD_REQUEST, "invalid_wait", message, Some(pid));
+        match self {
+            Self::Arrived { x, y } => {
+                movement::validate_destination(pid, initial, Destination { x, y })
+            }
+            Self::MapChanged {} if map_id(initial).is_none() => {
+                Err(invalid("A starting map is required"))
+            }
+            Self::HealthBelow { threshold: 0 } => Err(invalid("threshold must be positive")),
+            Self::SpellFinished { slot: Some(slot) } if SpellSlot::new(slot).is_none() => {
+                Err(invalid("Invalid spellbook slot"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn evaluate(
+        self,
+        starting_map: Option<u32>,
+        previous: Option<&ClientSnapshot>,
+        current: &ClientSnapshot,
+    ) -> Option<Outcome> {
+        if current.lifecycle != ClientLifecycle::InGame {
+            return None;
+        }
+        let character = current.character.as_ref();
+        let prior = previous.and_then(|s| s.character.as_ref());
+        match self {
+            Self::Arrived { x, y } => {
+                let character = character?;
+                let location = character.location.as_ref()?;
+                (!character.is_walking && location.x == Some(x) && location.y == Some(y)).then_some(
+                    Outcome::Arrived {
+                        map_id: location.id,
+                        x,
+                        y,
+                    },
+                )
+            }
+            Self::DialogOpened {} => Some(Outcome::DialogOpened {
+                dialog_revision: current.dialog.as_ref()?.revision,
+            }),
+            Self::MapChanged {} => {
+                let previous_map_id = starting_map?;
+                let map_id = map_id(current)?;
+                (map_id != previous_map_id).then_some(Outcome::MapChanged {
+                    previous_map_id,
+                    map_id,
+                })
+            }
+            Self::InventoryChanged {} => {
+                let before = prior?.inventory.as_ref()?;
+                let after = character?.inventory.as_ref()?;
+                (before != after).then_some(Outcome::InventoryChanged)
+            }
+            Self::ObjectAppeared { object_id } => {
+                let objects = current.objects.as_ref()?;
+                let object_id = match object_id {
+                    Some(id) => objects.iter().find(|o| o.id() == id)?.id(),
+                    None => {
+                        let before = previous?.objects.as_ref()?;
+                        // Movement and profile updates do not change membership.
+                        if before
+                            .iter()
+                            .map(WorldObject::id)
+                            .eq(objects.iter().map(WorldObject::id))
+                        {
+                            return None;
+                        }
+                        let ids: HashSet<_> = before.iter().map(WorldObject::id).collect();
+                        objects.iter().find(|o| !ids.contains(&o.id()))?.id()
+                    }
+                };
+                Some(Outcome::ObjectAppeared { object_id })
+            }
+            Self::EffectApplied { icon } => {
+                let effects = character?.effects.as_ref()?;
+                let icon = match icon {
+                    Some(id) => effects.iter().find(|e| e.icon == id)?.icon,
+                    None => {
+                        let before = prior?.effects.as_ref()?;
+                        effects
+                            .iter()
+                            .find(|e| !before.iter().any(|old| old.icon == e.icon))?
+                            .icon
+                    }
+                };
+                Some(Outcome::EffectApplied { icon })
+            }
+            Self::HealthBelow { threshold } => {
+                let health = character?.vitals.health;
+                (health < threshold).then_some(Outcome::HealthBelow { health })
+            }
+            Self::InGame {} => Some(Outcome::InGame),
+            Self::SpellFinished { .. } => None,
+        }
+    }
+}
+
+fn selected(
+    registry: &RegistrySnapshot,
+    identity: ClientIdentity,
+) -> Result<&crate::registry::ClientSnapshot, ApiError> {
+    let client = registry
+        .clients
+        .iter()
+        .find(|c| c.pid == identity.pid)
+        .filter(|c| c.identity == Some(identity))
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "client_changed",
+                "The selected process or DLL instance changed",
+                Some(identity.pid),
+            )
+        })?;
+    snapshot::connected(client)?;
+    Ok(client)
+}
+
+fn stream_error(pid: u32) -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "wait_interrupted",
+        "The observation stream was interrupted. Read a fresh snapshot",
+        Some(pid),
+    )
+}
+
+// Instant spells may begin and end in one commit. Only terminal events distinguish
+// a submitted cast from a cancellation. Never return spell arguments or chat.
+async fn next_spell(
+    mut events: broadcast::Receiver<PublishedEvent>,
+    identity: ClientIdentity,
+    baseline: u32,
+    filter: Option<u8>,
+) -> Result<(EventObservation, Outcome), ApiError> {
+    loop {
+        let published = events
+            .recv()
+            .await
+            .map_err(|_| stream_error(identity.pid))?;
+        let PublishedEvent::State {
+            identity: source,
+            event,
+            ..
+        } = published
+        else {
+            continue;
+        };
+        if source != identity
+            || !SequenceNumber::new(event.sequence).is_after(SequenceNumber::new(baseline))
+        {
+            continue;
+        }
+        let (slot, outcome) = match event.update {
+            StateUpdate::Ability(AbilityUpdate::SpellCast { slot, .. }) => (slot, "cast"),
+            StateUpdate::Ability(AbilityUpdate::SpellCancelled { slot, .. }) => (slot, "cancelled"),
+            _ => continue,
+        };
+        if filter.is_none_or(|requested| requested == slot) {
+            return Ok((
+                EventObservation::new(identity.pid, identity, &event),
+                Outcome::SpellFinished { slot, outcome },
+            ));
+        }
+    }
+}
+
+async fn observe(
+    mut changes: broadcast::Receiver<Arc<RegistrySnapshot>>,
+    identity: ClientIdentity,
+    condition: Condition,
+    mut previous: Option<Arc<ClientSnapshot>>,
+) -> Result<(EventObservation, Outcome), ApiError> {
+    let pid = identity.pid;
+    let starting_map = previous.as_deref().and_then(map_id);
+    if let Some(initial) = previous.as_deref() {
+        condition.validate(pid, initial)?;
+        if let Some(outcome) = condition.evaluate(starting_map, None, initial) {
+            return Ok((
+                EventObservation::from_snapshot(pid, identity, initial),
+                outcome,
+            ));
+        }
+    }
+    loop {
+        let registry = changes.recv().await.map_err(|_| stream_error(pid))?;
+        let client = selected(&registry, identity)?;
+        if previous.is_none() && client.game_snapshot.is_none() && client.snapshot_reason.is_none()
+        {
+            continue;
+        }
+        let current = snapshot::current(client)?;
+        if previous
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, current))
+        {
+            continue;
+        }
+        if matches!(condition, Condition::Arrived { .. })
+            && let Some(id) = map_id(current)
+            && Some(id) != starting_map
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "map_changed",
+                "The client left the destination map",
+                Some(pid),
+            ));
+        }
+        if let Some(outcome) = condition.evaluate(starting_map, previous.as_deref(), current) {
+            return Ok((
+                EventObservation::from_snapshot(pid, identity, current),
+                outcome,
+            ));
+        }
+        previous = Some(Arc::clone(current));
+    }
+}
+
+pub(super) async fn run(
+    server: &Server,
+    args: WaitFor,
+    context: RequestContext<RoleServer>,
+) -> Result<WaitResult, ApiError> {
+    let start = Instant::now();
+    if !(1..=MAX_TIMEOUT_MS).contains(&args.timeout_ms) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_wait",
+            "timeout_ms must be between 1 and 60000",
+            None,
+        ));
+    }
+    let _slot = server.wait_slots.try_acquire().map_err(|_| {
+        ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "wait_busy",
+            "Too many simultaneous waits",
+            None,
+        )
+    })?;
+    let state = &server.state;
+    // Listen before reading the boundary. next_spell excludes events already
+    // reflected in the baseline even if their publication was still in flight.
+    let spells = match args.condition {
+        Condition::SpellFinished { slot } => Some((state.subscribe(), slot)),
+        _ => None,
+    };
+    let (registry, changes) = state.subscribe_observations();
+    let client = resolve_client(&registry, &args.client)?;
+    let identity = snapshot::connected(client)?;
+    let pid = identity.pid;
+    // A connected PID can be waiting for its very first in-game observation.
+    let initial = if matches!(args.condition, Condition::InGame {})
+        && client.game_snapshot.is_none()
+        && client.snapshot_reason.is_none()
+    {
+        None
+    } else {
+        Some(Arc::clone(snapshot::current(client)?))
+    };
+    drop(registry);
+    let baseline = initial.as_ref().map(|s| s.event_sequence);
+    let spell = async {
+        match (spells, baseline) {
+            (Some((events, slot)), Some(sequence)) => {
+                next_spell(events, identity, sequence, slot).await
+            }
+            _ => std::future::pending().await,
+        }
+    };
+    let interrupted = |message| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "wait_interrupted",
+            message,
+            Some(pid),
+        )
+    };
+    let deadline = start + Duration::from_millis(args.timeout_ms.into());
+    let (observation, outcome) = tokio::select! {
+        biased;
+        () = server.shutdown.clone().cancelled() => return Err(interrupted("Daemon is shutting down")),
+        () = context.ct.cancelled() => return Err(interrupted("Request cancelled")),
+        () = tokio::time::sleep_until(deadline) => return Err(ApiError::new(
+            StatusCode::GATEWAY_TIMEOUT, "wait_timeout", "Condition was not observed before the deadline", Some(pid))),
+        result = observe(changes, identity, args.condition, initial) => result?,
+        result = spell => result?,
+    };
+    snapshot::current(selected(&state.snapshot(), identity)?)?;
+    Ok(WaitResult {
+        observation,
+        elapsed_ms: start.elapsed().as_millis(),
+        outcome,
+    })
+}

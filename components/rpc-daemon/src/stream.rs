@@ -548,7 +548,7 @@ impl EventObservation {
         }
     }
 
-    fn from_snapshot(
+    pub(crate) fn from_snapshot(
         pid: u32,
         identity: ClientIdentity,
         snapshot: &darpc_model::ClientSnapshot,

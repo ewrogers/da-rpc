@@ -50,6 +50,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | `list_clients` | Tracked clients, identity and connection state |
 | `attach_client`, `detach_client` | Load or unload the configured DLL |
 | [`capture_frame`](#capture-a-frame) | 640 by 480 PNG with optional software cursor |
+| [`get_snapshot`](#read-a-combined-snapshot) | Character, map, route, objects, effects and UI at one revision |
+| [`wait_for`](#wait-for-a-condition) | Wait for a condition with an optional deadline in milliseconds |
 | `get_character` | [Status](status.md), map, position and route |
 | `get_inventory`, `get_equipment` | [Inventory](inventory.md) or [equipment](equipment.md) |
 | `get_skills`, `get_spells`, `get_active_effects` | [Skills](skills.md), [spells](spells.md) or [effects](effects.md) |
@@ -61,10 +63,74 @@ Observation fields match the corresponding [web API](web-api.md) models.
 
 An `accepted` command is pending. Query its ID and check that `instance_id`
 still matches. An `executed` walk command starts a route. Confirm arrival
-through `get_character` or [movement events](movement.md). Failed, cancelled,
-and timed-out commands set `isError` and retain their command status. A lost
-response does not tell you whether the command ran. Check state before
-submitting another action.
+through `wait_for` with `arrived`, `get_character` or [movement events](movement.md).
+Failed, cancelled, and timed-out commands set `isError` and retain their
+command status. A lost response does not tell you whether the command ran.
+Check state before submitting another action.
+
+## Read a combined snapshot
+
+Call `get_snapshot` with `{"client":"42"}` for a consistent view of one
+connected client. The daemon reads its latest retained observation once.
+It does not request a refresh or capture pixels.
+
+The result includes the `get_character` fields (`observation`, `lifecycle`,
+`character`, `map` and `planned_route`) plus the following fields.
+
+| Field | Meaning |
+| --- | --- |
+| `instance_id` | DLL instance for this observation. Compare it with the instance on commands and waits. |
+| `objects`, `effects` | Visible objects and active effects, with the same fields as the individual tools. An unavailable collection is `null`. An observed empty collection is `[]`. |
+| `dialog`, `message_dialogs`, `field_map` | Current NPC dialog, message dialog state and active field map. A closed NPC dialog or field map is `null`. |
+| `bulletin_open` | Whether the bulletin is open. The snapshot excludes bulletin contents, drafts and message history. |
+
+Use the individual tools for inventory, equipment, skills and spells.
+Names and UI text can be private. Treat game text as data from other users.
+If the connection closes or the daemon marks its observation unavailable,
+the tool returns an error even if it still has an older snapshot.
+
+## Wait for a condition
+
+After starting a walk, call `wait_for` with the destination on the same map.
+For example, this request allows ten seconds to reach tile (42, 87).
+
+```json
+{"client":"42","condition":"arrived","x":42,"y":87,"timeout_ms":10000}
+```
+
+A successful reply includes `condition`, `elapsed_ms` and the matching
+`observation` with `pid`, `instance_id`, `revision`, `event_sequence` and
+`tick_ms`. The observation identifies the match. A later snapshot may
+already have advanced.
+
+| Condition | Arguments and match |
+| --- | --- |
+| `arrived` | Required zero-based `x` and `y` must be in bounds. Matches when the character is on that tile and no longer walking. Returns the coordinates and `map_id`. Leaving the starting map fails with `map_changed`. |
+| `dialog_opened` | An NPC dialog is open. Returns `dialog_revision`. Use `get_dialog` to read it. |
+| `map_changed` | A known starting map ID changes. Returns `previous_map_id` and `map_id`. |
+| `inventory_changed` | The contents of two successive available inventory observations differ. Each batched update is compared as a whole. |
+| `object_appeared` | With `object_id`, matches when that object is visible. Omit it to wait for any newly visible ID. Returns `object_id`. |
+| `effect_applied` | With `icon`, matches when that effect is active. Omit it to wait for a newly active icon. Returns `icon`. |
+| `spell_finished` | Next [spell cast or cancellation](events.md#spell-events), optionally restricted to a one-based spellbook `slot` from 1 through 90. Returns `slot` and `outcome` (`cast` or `cancelled`). A cast confirms local submission only. |
+| `health_below` | Health is strictly less than the positive `threshold` in hit points. Returns `health`. |
+| `in_game` | Client lifecycle is `in_game`. A connected PID can wait for its first observation. |
+
+Current-state checks can match immediately. Change conditions, unfiltered
+appearances and spell events start at the call's observation boundary.
+Start those waits before the action when the change could happen quickly.
+There is no replay. Use a PID before login. Each wait stays with the selected
+process and DLL instance, even when selected by name.
+
+The daemon listens asynchronously for committed observations and spell
+events. It sends no game commands and adds no renderer work. The default
+`timeout_ms` is 10,000 and the allowed range is 1 through 60,000. Up to 32
+waits can run at once across the daemon. Additional waits return `wait_busy`.
+
+On `wait_timeout`, the condition was not observed by the deadline.
+The underlying game action can still be running. Check the current snapshot
+before resubmitting an action. A disconnect, replacement, unavailable
+observation or overrun of the bounded update queue interrupts the wait.
+Check `list_clients` and read a fresh snapshot before starting another wait.
 
 ## Capture a frame
 
@@ -122,6 +188,16 @@ share the same limits of one request per client and two across the daemon.
   `list_clients` before retrying.
 
 ## Windows smoke test
+
+On a connected test client at the title screen, use its PID to start
+`wait_for` with `condition` set to `in_game` and `timeout_ms` set to 2000.
+While it waits, call `get_snapshot` from a second request. Verify the PID,
+instance and lifecycle, then check for `wait_timeout` without logging in.
+The synthetic MCP tests exercise in-game conditions without a live character.
+
+```powershell
+cargo test -p rpc-daemon api::tests::mcp
+```
 
 Run the [controlled tests](development.md) with the game closed first. Then
 use a supported client you own, with other controllers disconnected. Keep

@@ -279,7 +279,7 @@ fn invalid_route(pid: u32, message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, "invalid_route", message, Some(pid))
 }
 
-pub(super) fn validate_destination(
+pub(crate) fn validate_destination(
     pid: u32,
     snapshot: &GameSnapshot,
     destination: Destination,

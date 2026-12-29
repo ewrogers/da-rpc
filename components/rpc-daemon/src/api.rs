@@ -115,6 +115,7 @@ pub(crate) const OPENAPI_STACK_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone)]
 pub(crate) struct ApiState {
     snapshot: Arc<RwLock<Arc<RegistrySnapshot>>>,
+    observations: broadcast::Sender<Arc<RegistrySnapshot>>,
     lifecycle: Arc<dyn LifecycleControl>,
     events: Sender<DaemonEvent>,
     commands: SyncSender<CommandCall>,
@@ -137,10 +138,14 @@ impl ApiState {
         events: Sender<DaemonEvent>,
     ) -> Self {
         let (published_events, _) = broadcast::channel(stream::EVENT_CHANNEL_CAPACITY);
+        // A short queue of shared references preserves brief states and whole collection
+        // commits for active waiters. With no receivers the sender retains nothing.
+        let (observations, _) = broadcast::channel(32);
         let (commands, command_receiver) = mpsc::sync_channel(ROUTER_CAPACITY);
         drop(command_receiver);
         Self {
             snapshot: Arc::new(RwLock::new(Arc::new(snapshot))),
+            observations,
             lifecycle,
             events,
             commands,
@@ -200,6 +205,22 @@ impl ApiState {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *current = Arc::new(snapshot);
+        let _ = self.observations.send(Arc::clone(&current));
+    }
+
+    fn subscribe_observations(
+        &self,
+    ) -> (
+        Arc<RegistrySnapshot>,
+        broadcast::Receiver<Arc<RegistrySnapshot>>,
+    ) {
+        // Subscribe under the same lock as publication so the initial state and
+        // the first change cannot overlap or leave a gap.
+        let current = self
+            .snapshot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (Arc::clone(&current), self.observations.subscribe())
     }
 
     /// Publishes an already validated registry change without reducing it again.
@@ -894,9 +915,9 @@ fn router_with_shutdown(state: ApiState, shutdown: Shutdown, mcp: bool) -> Route
         .merge(SwaggerUi::new("/docs/assets").url("/openapi.json", openapi()))
         .layer(from_fn(reject_request_body))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY))
-        .layer(Extension(shutdown));
+        .layer(Extension(shutdown.clone()));
     let router = if mcp {
-        router.route_service("/mcp", mcp::service(state.clone()))
+        router.route_service("/mcp", mcp::service(state.clone(), shutdown))
     } else {
         router
     };

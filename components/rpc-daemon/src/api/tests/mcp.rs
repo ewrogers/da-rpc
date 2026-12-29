@@ -3,6 +3,8 @@ use crate::{api::router_with_shutdown, commands::ClientOperation, shutdown::Shut
 use axum::Router;
 use serde_json::json;
 
+mod observations;
+
 fn enabled(state: ApiState) -> Router {
     router_with_shutdown(state, Shutdown::new(), true)
 }
@@ -78,6 +80,13 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
     let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+    for name in ["get_snapshot", "wait_for"] {
+        assert_eq!(find(name)["annotations"]["readOnlyHint"], true);
+    }
+    let wait = &find("wait_for")["inputSchema"];
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 9);
+    assert_eq!(wait["properties"]["timeout_ms"]["maximum"], 60_000);
+    assert_eq!(wait["properties"]["timeout_ms"]["default"], 10_000);
     assert_eq!(find("capture_frame")["annotations"]["readOnlyHint"], true);
     assert_eq!(
         find("capture_frame")["inputSchema"]["required"],

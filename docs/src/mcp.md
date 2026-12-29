@@ -94,8 +94,9 @@ an older snapshot.
 
 ## Read nearby objects
 
-Call `get_nearby_objects` with `{"client":"42"}` for the visible objects in
-their observed order. The default `compact` detail keeps each player's ID,
+Call `get_nearby_objects` with `{"client":"42"}` for visible objects in
+their observed order. By default, the tool excludes your own player when
+your character ID is known. The default `compact` detail keeps each player's ID,
 name, tile, direction, visibility and solidity flags, and the complete
 [`visual` appearance](world.md#player-visuals). It omits the `profile` field.
 Monsters, mundanes and items have the same fields at both detail levels.
@@ -103,7 +104,7 @@ Monsters, mundanes and items have the same fields at both detail levels.
 To see other players and NPCs, use the following arguments.
 
 ```json
-{"client":"42","types":["player","mundane"],"include_self":false}
+{"client":"42","types":["player","mundane"]}
 ```
 
 To see one visible player's cached equipment, legend and identity, pass
@@ -118,7 +119,7 @@ its observed ID with `detail` set to `full`. The following ID is illustrative.
 | `detail` | Defaults to `compact`. Use `full` for the [inspected profile](world.md#player-profiles). A pending or unavailable profile is `null` in full mode. Neither mode requests a new inspection. |
 | `types` | An array of one to four kinds from `player`, `monster`, `mundane` and `item`. The alias `npc` also selects mundanes. Omit for all kinds. |
 | `object_id` | Match a numeric object ID within this client's visible set. |
-| `include_self` | Defaults to `true`. Set to `false` to exclude the player matching your known character ID. When that ID is unknown, all matching players remain visible. |
+| `include_self` | Defaults to `false`. Set to `true` to include your own player when visible. If your character ID is unknown, all matching players remain visible. |
 
 Filters apply together. The response contains `observation` and `objects`.
 An unavailable collection is `null`. A known collection with no matches is

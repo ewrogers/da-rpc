@@ -31,13 +31,9 @@ pub(super) struct NearbyQuery {
     types: Option<Vec<WorldObjectKind>>,
     /// Return only the visible object with this ID.
     object_id: Option<u32>,
-    /// Include the local player's object when visible. False excludes a known self ID.
-    #[serde(default = "include_self_by_default")]
+    /// Set to true to include your own player. Has no effect when your character ID is unknown.
+    #[serde(default)]
     include_self: bool,
-}
-
-const fn include_self_by_default() -> bool {
-    true
 }
 
 #[derive(Serialize)]

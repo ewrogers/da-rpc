@@ -91,7 +91,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         nearby["properties"]["detail"]["enum"],
         json!(["compact", "full"])
     );
-    assert_eq!(nearby["properties"]["include_self"]["default"], true);
+    assert_eq!(nearby["properties"]["include_self"]["default"], false);
     assert_eq!(nearby["properties"]["types"]["minItems"], 1);
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);

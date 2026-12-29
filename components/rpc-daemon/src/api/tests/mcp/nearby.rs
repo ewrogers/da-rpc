@@ -95,7 +95,7 @@ async fn object_filters_intersect_and_keep_observed_order() {
 }
 
 #[tokio::test]
-async fn exclude_self_matches_only_a_known_player_id() {
+async fn nearby_excludes_only_the_known_local_player_by_default() {
     let mut snapshot = game_snapshot();
     let objects = snapshot.objects.as_mut().unwrap();
     objects.push(ModelWorldObject::Player {
@@ -109,24 +109,27 @@ async fn exclude_self_matches_only_a_known_player_id() {
         profile: None,
     });
     let app = enabled(state_with_snapshot(snapshot.clone()));
-    let args = json!({"client":"42","types":["player"],"include_self":false});
+    let args = json!({"client":"42","types":["player"]});
     let result = call(&app, "get_nearby_objects", args.clone()).await;
     let players = result["structuredContent"]["objects"].as_array().unwrap();
     assert_eq!(players.len(), 1);
     assert_eq!(players[0]["id"], 1);
+    let explicit = call(
+        &app,
+        "get_nearby_objects",
+        json!({"client":"42","types":["player"],"include_self":false}),
+    )
+    .await;
+    assert_eq!(result, explicit);
     let all = call(
         &app,
         "get_nearby_objects",
-        json!({"client":"42","types":["player"]}),
+        json!({"client":"42","types":["player"],"include_self":true}),
     )
     .await;
-    assert_eq!(
-        all["structuredContent"]["objects"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    let players = all["structuredContent"]["objects"].as_array().unwrap();
+    assert_eq!(players.len(), 2);
+    assert_eq!(players[1]["id"], 1234);
     snapshot.character.as_mut().unwrap().id = None;
     let unknown = call(
         &enabled(state_with_snapshot(snapshot)),

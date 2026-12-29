@@ -47,10 +47,8 @@ checks, scripts, and setups that do not need a central daemon.
 - Server-Sent Events (SSE) for live changes
 - OpenAPI and Swagger UI for exploring the API
 
-REST and SSE are the complete supported web transport model: REST handles
-bounded commands and state reads, and SSE streams live changes. WebSockets are
-intentionally unsupported because they would add a second command and
-connection lifecycle without a demonstrated need.
+Enable [Model Context Protocol](mcp.md) with `--mcp` to let an agent use
+selected observations and commands on the same loopback listener.
 
 ## Where to begin
 

@@ -2,6 +2,7 @@ mod commands;
 mod diagnostics;
 mod documentation;
 mod lifecycle;
+mod mcp;
 mod resources;
 
 use super::{ApiState, ClientList, LaunchOptions, resolve_client, router, start};
@@ -569,7 +570,7 @@ fn map_directory() -> PathBuf {
 
 #[test]
 fn http_worker_shutdown_releases_listener() {
-    let worker = start(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), state())
+    let worker = start(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), state(), false)
         .expect("HTTP worker should start");
     let address = worker.address();
 
@@ -580,7 +581,7 @@ fn http_worker_shutdown_releases_listener() {
 
 #[test]
 fn dropping_http_worker_releases_listener() {
-    let worker = start(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), state())
+    let worker = start(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), state(), false)
         .expect("HTTP worker should start");
     let address = worker.address();
 
@@ -598,7 +599,7 @@ fn dropping_http_worker_releases_listener() {
 
 #[test]
 fn http_worker_shutdown_closes_active_event_stream() {
-    let worker = start(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), state())
+    let worker = start(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), state(), false)
         .expect("HTTP worker should start");
     let mut connection = TcpStream::connect(worker.address()).expect("HTTP server should accept");
     connection

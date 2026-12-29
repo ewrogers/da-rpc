@@ -13,13 +13,13 @@ client while tools can use ordinary command-line and web interfaces.
 | `darpc.dll` | Lives inside one game client, tracks its state, observes events, and runs native actions. |
 | `loader.exe` | Launches a supported client or attaches and detaches the DLL. |
 | `darpc.exe` | Talks directly to one DLL and prints human-readable text or JSON. |
-| `darpcd.exe` | Discovers several clients and exposes REST, SSE, OpenAPI, and Swagger UI. |
+| `darpcd.exe` | Discovers several clients and exposes REST, SSE, OpenAPI, Swagger UI, and optional MCP tools. |
 
 ```text
                          direct CLI
                     +---------------------- darpc.exe
                     |
-Darkages.exe <-> darpc.dll <-> named pipe <-> darpcd.exe <-> REST / SSE
+Darkages.exe <-> darpc.dll <-> named pipe <-> darpcd.exe <-> REST / SSE / MCP
      ^                                                       OpenAPI / Swagger
      |
  loader.exe
@@ -67,6 +67,11 @@ while keeping commands bounded and the event stream independently reconnectable.
 WebSockets are intentionally unsupported because another bidirectional transport
 would duplicate validation, flow control, ordering, and connection lifecycle
 behavior without a demonstrated requirement.
+
+The optional [Model Context Protocol](mcp.md) adapter uses the same registry
+snapshots, loader operations, and bounded command path as REST. Each tool call
+selects a client independently. The adapter runs inside the daemon and never
+opens another pipe or makes an HTTP request back to the daemon.
 
 ## Reading game state
 

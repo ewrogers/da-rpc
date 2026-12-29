@@ -4,7 +4,7 @@
 interfaces. A script or application can use REST and Server-Sent Events (SSE)
 without implementing DLL injection, named pipes, or Dark Ages client layouts.
 
-REST and SSE are the supported web interfaces.
+The optional [Model Context Protocol](mcp.md) endpoint shares this listener.
 
 If you are building a consumer, start here for routes and actions, then use
 [Live events](events.md) for the complete streaming reference. The chapters

@@ -5,6 +5,7 @@
 - [Using daRPC](web-api.md)
   - [Refresh and resynchronization](resync.md)
   - [Live events](events.md)
+  - [Model Context Protocol](mcp.md)
   - [Raw packets](raw.md)
 - [Executable components](executables.md)
   - [`loader.exe` command-line interface](loader.md)

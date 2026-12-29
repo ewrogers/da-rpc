@@ -1,0 +1,282 @@
+use super::*;
+use crate::{api::router_with_shutdown, commands::ClientOperation, shutdown::Shutdown};
+use axum::Router;
+use serde_json::json;
+
+fn enabled(state: ApiState) -> Router {
+    router_with_shutdown(state, Shutdown::new(), true)
+}
+
+fn request(body: impl Into<Body>) -> Request<Body> {
+    Request::post("/mcp")
+        .header(header::HOST, "127.0.0.1:2626")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body.into())
+        .unwrap()
+}
+
+async fn rpc(app: &Router, method: &str, params: Value) -> Value {
+    let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+    let response = app
+        .clone()
+        .oneshot(request(body.to_string()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+    let reply: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(reply["id"], 1);
+    reply
+}
+
+async fn call(app: &Router, name: &str, arguments: Value) -> Value {
+    let reply = rpc(
+        app,
+        "tools/call",
+        json!({"name":name,"arguments":arguments}),
+    )
+    .await;
+    assert!(reply["result"].is_object(), "{reply}");
+    reply["result"].clone()
+}
+
+#[tokio::test]
+async fn route_is_opt_in_and_rejects_browser_origins_bad_hosts_and_large_bodies() {
+    let disabled = router(state()).oneshot(request("{}")).await.unwrap();
+    assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+    let app = enabled(state());
+    for (header, value) in [
+        (header::ORIGIN, "https://example.org"),
+        (header::HOST, "example.org"),
+    ] {
+        let mut req = request("{}");
+        req.headers_mut().insert(header, value.parse().unwrap());
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let oversized = app.oneshot(request(" ".repeat(65537))).await.unwrap();
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn negotiates_mcp_and_advertises_typed_tools() {
+    let app = enabled(empty_state());
+    let reply = rpc(
+        &app,
+        "initialize",
+        json!({
+            "protocolVersion":"2025-11-25", "capabilities":{},
+            "clientInfo":{"name":"test","version":"1"}
+        }),
+    )
+    .await;
+    assert!(
+        reply["result"]["capabilities"]["tools"].is_object(),
+        "{reply}"
+    );
+    let list = rpc(&app, "tools/list", json!({})).await;
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+    assert_eq!(find("get_character")["annotations"]["readOnlyHint"], true);
+    assert_eq!(find("walk_to")["annotations"]["readOnlyHint"], false);
+    assert_eq!(
+        find("walk_to")["inputSchema"]["properties"]["x"]["type"],
+        "integer"
+    );
+    assert_eq!(
+        call(&app, "list_clients", json!({})).await["structuredContent"]["clients"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn observations_match_rest_and_refuse_stale_data() {
+    let (state, mut registry) = state_and_registry();
+    let app = enabled(state.clone());
+    for (tool, path) in [
+        ("get_character", "status"),
+        ("get_inventory", "items"),
+        ("get_equipment", "equipment"),
+        ("get_skills", "skills"),
+        ("get_spells", "spells"),
+        ("get_active_effects", "effects"),
+        ("get_nearby_objects", "objects"),
+        ("get_dialog", "dialog"),
+    ] {
+        let rest = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/clients/42/{path}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = to_bytes(rest.into_body(), 256 * 1024).await.unwrap();
+        let expected: Value = serde_json::from_slice(&bytes).unwrap();
+        let result = call(&app, tool, json!({"client":"SiLo"})).await;
+        assert_eq!(result["structuredContent"], expected, "{tool}");
+    }
+    commit_change(
+        &state,
+        &mut registry,
+        ConnectionEvent::SnapshotUnavailable {
+            pid: 42,
+            identity: RegistryClientIdentity::from_hello(hello()),
+            reason: "gap".into(),
+        },
+    );
+    for (tool, code) in [
+        ("get_character", "observation_unavailable"),
+        ("stop_walking", "client_state_unavailable"),
+    ] {
+        let result = call(&app, tool, json!({"client":"42"})).await;
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["structuredContent"]["error"]["code"], code);
+    }
+}
+
+#[tokio::test]
+async fn lifecycle_uses_the_tracked_client_and_existing_loader() {
+    let (state, receiver) = state_with_status(ConnectionEvent::NotLoaded { pid: 42 });
+    let app = enabled(state);
+    let missing = call(&app, "attach_client", json!({"client":"99"})).await;
+    assert_eq!(
+        missing["structuredContent"]["error"]["code"],
+        "client_not_found"
+    );
+    assert!(receiver.try_recv().is_err());
+    let result = call(&app, "attach_client", json!({"client":"42"})).await;
+    assert_eq!(result["structuredContent"]["was_loaded"], true);
+    assert!(matches!(
+        receiver.try_recv().unwrap(),
+        DaemonEvent::Status(ConnectionEvent::Initializing { pid: 42 })
+    ));
+    assert!(matches!(
+        receiver.try_recv().unwrap(),
+        DaemonEvent::Status(ConnectionEvent::Connecting { pid: 42 })
+    ));
+    let (state, _receiver) = state_with_status(ConnectionEvent::Connected {
+        pid: 42,
+        hello: hello(),
+        selected_version: SUPPORTED_VERSIONS.max,
+    });
+    let result = call(&enabled(state), "detach_client", json!({"client":"42"})).await;
+    assert_eq!(result["structuredContent"]["was_unloaded"], true);
+}
+
+#[tokio::test]
+async fn rejects_invalid_movement_before_dispatch_and_reports_disconnected_queues() {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let app = enabled(state().with_command_sender(sender));
+    let invalid = call(&app, "walk_to", json!({"client":"42","x":-1,"y":0})).await;
+    assert_eq!(
+        invalid["structuredContent"]["error"]["code"],
+        "invalid_destination"
+    );
+    let malformed = rpc(
+        &app,
+        "tools/call",
+        json!({"name":"turn","arguments":{"client":"42","direction":"east","extra":1}}),
+    )
+    .await;
+    assert!(malformed["error"].is_object() || malformed["result"]["isError"] == true);
+    assert!(receiver.try_recv().is_err());
+    drop(receiver);
+    let result = call(&app, "turn", json!({"client":"42","direction":"west"})).await;
+    assert_eq!(result["isError"], true);
+}
+
+#[tokio::test]
+async fn routes_one_walk_and_reports_pending_then_failed_status_without_retrying() {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let (events, _event_receiver) = mpsc::channel();
+    let (_, registry) = state_and_registry();
+    let state = ApiState::new(registry.snapshot(), Arc::new(FakeLifecycle), events);
+    let app = enabled(state.with_command_sender(sender));
+    let worker = std::thread::spawn(move || {
+        let kind = CommandKind::Walk(WalkTarget::Destination { x: 1, y: 2 });
+        for pending in [true, false] {
+            let call = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(call.pid, 42);
+            assert_eq!(call.identity, RegistryClientIdentity::from_hello(hello()));
+            if pending {
+                assert!(
+                    matches!(call.operation, ClientOperation::Command(CommandOperation::Submit{kind:k,..}) if k==kind)
+                );
+            } else {
+                assert!(matches!(
+                    call.operation,
+                    ClientOperation::Command(CommandOperation::Query {
+                        command_id: 7,
+                        wait_ms: 0
+                    })
+                ));
+            }
+            call.reply
+                .send(CommandReply::Result(CommandResult::Status(CommandStatus {
+                    command_id: 7,
+                    kind,
+                    state: if pending {
+                        CommandState::Accepted
+                    } else {
+                        CommandState::Failed
+                    },
+                    enqueued_tick_ms: 10,
+                    deadline_tick_ms: 1010,
+                    started_tick_ms: None,
+                    completed_tick_ms: None,
+                    execution_us: None,
+                    main_thread_id: None,
+                    failure: (!pending).then_some(darpc_protocol::CommandFailure::NoPath),
+                })))
+                .unwrap();
+        }
+    });
+    let walk = call(&app, "walk_to", json!({"client":"42","x":1,"y":2})).await;
+    assert_eq!(walk["structuredContent"]["state"], "accepted", "{walk}");
+    let status = call(
+        &app,
+        "get_command_status",
+        json!({"client":"42","command_id":7}),
+    )
+    .await;
+    assert_eq!(status["isError"], true);
+    assert_eq!(status["structuredContent"]["failure"], "no_path");
+    worker.join().unwrap();
+}
+
+#[test]
+fn loopback_server_survives_a_dropped_request_and_shuts_down() {
+    let worker = start(
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+        empty_state(),
+        true,
+    )
+    .unwrap();
+    let address = worker.address();
+    let mut abandoned = TcpStream::connect(address).unwrap();
+    write!(
+        abandoned,
+        "POST /mcp HTTP/1.1\r\nHost: {address}\r\nContent-Length: 50\r\n\r\n{{"
+    )
+    .unwrap();
+    drop(abandoned);
+
+    let mut client = TcpStream::connect(address).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let body = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"list_clients","arguments":{}}});
+    let body = body.to_string();
+    write!(client, "POST /mcp HTTP/1.1\r\nHost: {address}\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    let mut reply = String::new();
+    client.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    assert!(
+        reply.contains(r#""structuredContent":{"clients":[]}"#),
+        "{reply}"
+    );
+    worker.shutdown().unwrap();
+}

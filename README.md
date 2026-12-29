@@ -21,7 +21,9 @@ daRPC provides typed access to character state, inventory, equipment, skills,
 spells, effects, world objects, dialogs, field maps, groups, exchanges, online
 players, legend marks, chat, bulletin boards, player mail, movement, and supported
 client actions. Applications can use a direct command-line interface or a local
-REST and Server-Sent Events API.
+REST and Server-Sent Events API. Builds from this checkout also support
+[Model Context Protocol](docs/src/mcp.md) tools on the same daemon. Start
+`darpcd.exe --mcp` to enable `http://127.0.0.1:2626/mcp` on Windows.
 
 The daemon publishes an OpenAPI 3.1 document and hosts a vendored Swagger UI at
 `http://127.0.0.1:2626/docs`. The documentation UI works without an internet

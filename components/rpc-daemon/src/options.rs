@@ -8,7 +8,7 @@ use std::{
 const DEFAULT_PORT: u16 = 2626;
 pub(crate) const USAGE: &str = concat!(
     "usage: darpcd [--pid <pid> ...] [--port <port> | --listen <ipv4[:port]>] ",
-    "[--auto-load] [--managed] ",
+    "[--auto-load] [--managed] [--mcp] ",
     "[--loader-path <path>] [--dll-path <path>] [--maps-path <path>]\n       ",
     "darpcd --print-openapi"
 );
@@ -19,6 +19,7 @@ pub(crate) struct Options {
     pub(crate) listen: SocketAddrV4,
     pub(crate) auto_load: bool,
     pub(crate) managed: bool,
+    pub(crate) mcp: bool,
     pub(crate) loader_path: Option<PathBuf>,
     pub(crate) dll_path: Option<PathBuf>,
     pub(crate) maps_path: Option<PathBuf>,
@@ -35,6 +36,7 @@ pub(crate) fn parse_options(
     let mut listen = None;
     let mut auto_load = false;
     let mut managed = false;
+    let mut mcp = false;
     let mut loader_path = None;
     let mut dll_path = None;
     let mut maps_path = None;
@@ -91,6 +93,11 @@ pub(crate) fn parse_options(
                 return Err("--auto-load may be provided only once".into());
             }
             auto_load = true;
+        } else if option == "--mcp" {
+            if mcp {
+                return Err("--mcp may be provided only once".into());
+            }
+            mcp = true;
         } else if option == "--managed" {
             if managed {
                 return Err("--managed may be provided only once".into());
@@ -118,6 +125,7 @@ pub(crate) fn parse_options(
             || listen.is_some()
             || auto_load
             || managed
+            || mcp
             || loader_path.is_some()
             || dll_path.is_some()
             || maps_path.is_some())
@@ -128,11 +136,16 @@ pub(crate) fn parse_options(
         return Err("--port and --listen cannot be combined".into());
     }
 
+    let listen = listen
+        .unwrap_or_else(|| SocketAddrV4::new(Ipv4Addr::LOCALHOST, port.unwrap_or(DEFAULT_PORT)));
+    if mcp && *listen.ip() != Ipv4Addr::LOCALHOST {
+        return Err("--mcp requires the 127.0.0.1 loopback address".into());
+    }
+
     Ok(Options {
         pids,
-        listen: listen.unwrap_or_else(|| {
-            SocketAddrV4::new(Ipv4Addr::LOCALHOST, port.unwrap_or(DEFAULT_PORT))
-        }),
+        listen,
+        mcp,
         auto_load,
         managed,
         loader_path,
@@ -198,6 +211,7 @@ mod tests {
                 listen: default_listen(),
                 auto_load: false,
                 managed: false,
+                mcp: false,
                 loader_path: None,
                 dll_path: None,
                 maps_path: None,
@@ -211,6 +225,7 @@ mod tests {
                 listen: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3000),
                 auto_load: false,
                 managed: false,
+                mcp: false,
                 loader_path: None,
                 dll_path: None,
                 maps_path: None,
@@ -236,6 +251,7 @@ mod tests {
                 listen: default_listen(),
                 auto_load: false,
                 managed: false,
+                mcp: false,
                 loader_path: Some("tools/loader.exe".into()),
                 dll_path: Some("tools/darpc.dll".into()),
                 maps_path: Some("C:\\Dark Ages\\Maps".into()),
@@ -265,6 +281,25 @@ mod tests {
     fn managed_mode_rejects_duplicates_and_openapi_export() {
         assert!(parse_options(arguments(&["--managed", "--managed"])).is_err());
         assert!(parse_options(arguments(&["--managed", "--print-openapi"])).is_err());
+    }
+
+    #[test]
+    fn mcp_requires_explicit_opt_in_and_loopback() {
+        assert!(!parse_options(arguments(&[])).unwrap().mcp);
+        assert!(
+            parse_options(arguments(&["--mcp", "--port", "4000", "--auto-load"]))
+                .unwrap()
+                .mcp
+        );
+        for args in [
+            &["--mcp", "--mcp"][..],
+            &["--mcp", "--print-openapi"],
+            &["--mcp", "--listen", "0.0.0.0"],
+            &["--mcp", "--listen", "127.0.0.2"],
+            &["--listen", "192.168.1.5:2626", "--mcp"],
+        ] {
+            assert!(parse_options(arguments(args)).is_err());
+        }
     }
 
     #[test]

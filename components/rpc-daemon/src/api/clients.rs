@@ -1,5 +1,15 @@
 use super::*;
 
+pub(super) fn observation<T>(
+    state: &ApiState,
+    identifier: &str,
+    project: impl FnOnce(u32, &darpc_model::ClientSnapshot) -> T,
+) -> Result<T, ApiError> {
+    let registry = state.snapshot();
+    let (pid, snapshot) = resolve_game_snapshot(&registry, identifier)?;
+    Ok(project(pid, snapshot))
+}
+
 #[utoipa::path(
     get,
     path = "/health",
@@ -37,9 +47,7 @@ pub(super) async fn client_status(
     Path(identifier): Path<String>,
     State(state): State<ApiState>,
 ) -> Result<Json<GameStatus>, ApiError> {
-    let registry = state.snapshot();
-    let (pid, snapshot) = resolve_game_snapshot(&registry, &identifier)?;
-    Ok(Json(GameStatus::from_model(pid, snapshot)))
+    observation(&state, &identifier, GameStatus::from_model).map(Json)
 }
 
 #[utoipa::path(
@@ -57,9 +65,7 @@ pub(super) async fn client_dialog(
     Path(identifier): Path<String>,
     State(state): State<ApiState>,
 ) -> Result<Json<DialogSnapshot>, ApiError> {
-    let registry = state.snapshot();
-    let (pid, snapshot) = resolve_game_snapshot(&registry, &identifier)?;
-    Ok(Json(DialogSnapshot::from_model(pid, snapshot)))
+    observation(&state, &identifier, DialogSnapshot::from_model).map(Json)
 }
 
 #[utoipa::path(
@@ -142,9 +148,7 @@ pub(super) async fn client_group(
     Path(identifier): Path<String>,
     State(state): State<ApiState>,
 ) -> Result<Json<GroupSnapshot>, ApiError> {
-    let registry = state.snapshot();
-    let (pid, snapshot) = resolve_game_snapshot(&registry, &identifier)?;
-    Ok(Json(GroupSnapshot::from_model(pid, snapshot)))
+    observation(&state, &identifier, GroupSnapshot::from_model).map(Json)
 }
 
 #[utoipa::path(
@@ -162,9 +166,7 @@ pub(super) async fn client_exchange(
     Path(identifier): Path<String>,
     State(state): State<ApiState>,
 ) -> Result<Json<ExchangeSnapshot>, ApiError> {
-    let registry = state.snapshot();
-    let (pid, snapshot) = resolve_game_snapshot(&registry, &identifier)?;
-    Ok(Json(ExchangeSnapshot::from_model(pid, snapshot)))
+    observation(&state, &identifier, ExchangeSnapshot::from_model).map(Json)
 }
 
 #[utoipa::path(
@@ -182,9 +184,7 @@ pub(super) async fn client_items(
     Path(identifier): Path<String>,
     State(state): State<ApiState>,
 ) -> Result<Json<Inventory>, ApiError> {
-    let registry = state.snapshot();
-    let (pid, snapshot) = resolve_game_snapshot(&registry, &identifier)?;
-    Ok(Json(Inventory::from_model(pid, snapshot)))
+    observation(&state, &identifier, Inventory::from_model).map(Json)
 }
 
 #[utoipa::path(
@@ -202,9 +202,7 @@ pub(super) async fn client_equipment(
     Path(identifier): Path<String>,
     State(state): State<ApiState>,
 ) -> Result<Json<Equipment>, ApiError> {
-    let registry = state.snapshot();
-    let (pid, snapshot) = resolve_game_snapshot(&registry, &identifier)?;
-    Ok(Json(Equipment::from_model(pid, snapshot)))
+    observation(&state, &identifier, Equipment::from_model).map(Json)
 }
 
 #[utoipa::path(
@@ -222,9 +220,7 @@ pub(super) async fn client_spells(
     Path(identifier): Path<String>,
     State(state): State<ApiState>,
 ) -> Result<Json<Spellbook>, ApiError> {
-    let registry = state.snapshot();
-    let (pid, snapshot) = resolve_game_snapshot(&registry, &identifier)?;
-    Ok(Json(Spellbook::from_model(pid, snapshot)))
+    observation(&state, &identifier, Spellbook::from_model).map(Json)
 }
 
 #[utoipa::path(
@@ -242,9 +238,7 @@ pub(super) async fn client_skills(
     Path(identifier): Path<String>,
     State(state): State<ApiState>,
 ) -> Result<Json<Skillbook>, ApiError> {
-    let registry = state.snapshot();
-    let (pid, snapshot) = resolve_game_snapshot(&registry, &identifier)?;
-    Ok(Json(Skillbook::from_model(pid, snapshot)))
+    observation(&state, &identifier, Skillbook::from_model).map(Json)
 }
 
 #[utoipa::path(
@@ -262,9 +256,7 @@ pub(super) async fn client_effects(
     Path(identifier): Path<String>,
     State(state): State<ApiState>,
 ) -> Result<Json<Effects>, ApiError> {
-    let registry = state.snapshot();
-    let (pid, snapshot) = resolve_game_snapshot(&registry, &identifier)?;
-    Ok(Json(Effects::from_model(pid, snapshot)))
+    observation(&state, &identifier, Effects::from_model).map(Json)
 }
 
 #[utoipa::path(

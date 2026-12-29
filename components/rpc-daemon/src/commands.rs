@@ -463,12 +463,16 @@ pub(crate) async fn diagnostic(
         },
     )
     .await?;
+    Ok(action_response(status))
+}
+
+fn action_response(status: CommandStatus) -> (StatusCode, Json<CommandStatus>) {
     let response_status = if status.state == CommandState::Accepted {
         StatusCode::ACCEPTED
     } else {
         StatusCode::OK
     };
-    Ok((response_status, Json(status)))
+    (response_status, Json(status))
 }
 
 #[utoipa::path(
@@ -490,10 +494,20 @@ pub(crate) async fn status(
     State(state): State<ApiState>,
     Path((identifier, command_id)): Path<(String, u32)>,
 ) -> Result<Json<CommandStatus>, ApiError> {
+    query_command(&state, &identifier, command_id)
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn query_command(
+    state: &ApiState,
+    identifier: &str,
+    command_id: u32,
+) -> Result<CommandStatus, ApiError> {
     validate_command_id(command_id)?;
-    let (pid, identity) = connected_client(&state, &identifier)?;
+    let (pid, identity) = connected_client(state, identifier)?;
     route(
-        &state,
+        state,
         pid,
         identity,
         CommandOperation::Query {
@@ -502,7 +516,6 @@ pub(crate) async fn status(
         },
     )
     .await
-    .map(Json)
 }
 
 #[utoipa::path(
@@ -665,6 +678,17 @@ pub(super) async fn submit_action(
     identity: ClientIdentity,
     kind: ProtocolKind,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
+    execute_action(state, pid, identity, kind)
+        .await
+        .map(action_response)
+}
+
+async fn execute_action(
+    state: &ApiState,
+    pid: u32,
+    identity: ClientIdentity,
+    kind: ProtocolKind,
+) -> Result<CommandStatus, ApiError> {
     let timeout_ms = match kind {
         // The client dispatcher can pause just beyond one second while a prior
         // spell advances through its native cast sequence. Give casts 10%
@@ -699,12 +723,7 @@ pub(super) async fn submit_action(
         }
         return Err(error);
     }
-    let response_status = if status.state == CommandState::Accepted {
-        StatusCode::ACCEPTED
-    } else {
-        StatusCode::OK
-    };
-    Ok((response_status, Json(status)))
+    Ok(status)
 }
 
 pub(super) fn action_request<T>(
@@ -796,6 +815,10 @@ const fn default_timeout_ms() -> u16 {
 }
 
 impl CommandStatus {
+    pub(crate) fn is_error(&self) -> bool {
+        !matches!(self.state, CommandState::Accepted | CommandState::Executed)
+    }
+
     fn new(pid: u32, identity: ClientIdentity, status: ProtocolStatus) -> Self {
         let resync_id = matches!(status.kind, ProtocolKind::Resync).then_some(status.command_id);
         Self {

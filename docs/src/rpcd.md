@@ -3,7 +3,7 @@
 The daemon is the normal starting point for dashboards, scripts, and tools that
 work with one or more game clients. This chapter covers running and configuring
 it. Use [Web API](web-api.md) for HTTP routes and [Live events](events.md) for
-the streaming interface.
+the streaming interface. See [Model Context Protocol](mcp.md) for agent tools.
 
 > **Status:** Automatic client discovery, the identity registry, daemon-managed
 > load, unload, and launch, current client state, routed movement commands,
@@ -34,7 +34,7 @@ client memory or local state.
 
 ```text
 darpcd.exe [--pid <pid> ...] [--port <port> | --listen <ipv4[:port]>]
-           [--auto-load] [--managed]
+           [--auto-load] [--managed] [--mcp]
            [--loader-path <path>] [--dll-path <path>] [--maps-path <path>]
 darpcd.exe --print-openapi
 ```
@@ -45,6 +45,7 @@ darpcd.exe --print-openapi
 | `--port <port>` | Listen on this TCP port instead of `2626`. The listener remains bound to `127.0.0.1`. |
 | `--listen <ipv4[:port]>` | Bind to an explicit IPv4 interface and optional port. An omitted port defaults to `2626`. This flag cannot be combined with `--port`. |
 | `--auto-load` | Use the configured loader and DLL once for each discovered, supported client that is not already loaded. |
+| `--mcp` | Enable [Model Context Protocol](mcp.md) tools at `/mcp`. Requires a listener on `127.0.0.1`. |
 | `--managed` | Treat standard input as a parent-owned lifetime pipe and shut down normally when it reaches end-of-file. |
 | `--loader-path <path>` | Use this `loader.exe` for managed load, unload, launch, and automatic loading. The default is `loader.exe` beside the daemon. |
 | `--dll-path <path>` | Use this `darpc.dll` for managed load, launch, and automatic loading. The default is `darpc.dll` beside the daemon. |

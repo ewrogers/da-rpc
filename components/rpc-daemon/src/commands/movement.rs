@@ -1,6 +1,9 @@
 use super::*;
+use rmcp::schemars;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ActionDirection {
     North,
@@ -31,7 +34,7 @@ pub(crate) struct Destination {
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WalkDestinationOptions {
-    destination: Destination,
+    pub(crate) destination: Destination,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -77,14 +80,18 @@ pub(crate) async fn turn(
     request: Result<Json<TurnOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, _) = action_client(&state, &identifier)?;
-    submit_action(
-        &state,
-        pid,
-        identity,
-        ProtocolKind::Turn(request.direction.into()),
-    )
-    .await
+    face(&state, &identifier, request.direction)
+        .await
+        .map(action_response)
+}
+
+pub(crate) async fn face(
+    state: &ApiState,
+    identifier: &str,
+    direction: ActionDirection,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, _) = action_client(state, identifier)?;
+    execute_action(state, pid, identity, ProtocolKind::Turn(direction.into())).await
 }
 
 #[utoipa::path(
@@ -109,7 +116,17 @@ pub(crate) async fn walk(
     request: Result<Json<WalkOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
+    start_walk(&state, &identifier, request)
+        .await
+        .map(action_response)
+}
+
+pub(crate) async fn start_walk(
+    state: &ApiState,
+    identifier: &str,
+    request: WalkOptions,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = action_client(state, identifier)?;
     let target = match request {
         WalkOptions::Direction(options) => WalkTarget::Direction(options.direction.into()),
         WalkOptions::Destination(options) => {
@@ -127,7 +144,7 @@ pub(crate) async fn walk(
             )
         }
     };
-    submit_action(&state, pid, identity, ProtocolKind::Walk(target)).await
+    execute_action(state, pid, identity, ProtocolKind::Walk(target)).await
 }
 
 #[utoipa::path(
@@ -148,14 +165,15 @@ pub(crate) async fn cancel_walk(
     State(state): State<ApiState>,
     Path(identifier): Path<String>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
-    let (pid, identity, _) = action_client(&state, &identifier)?;
-    submit_action(
-        &state,
-        pid,
-        identity,
-        ProtocolKind::Walk(WalkTarget::Cancel),
-    )
-    .await
+    stop_walk(&state, &identifier).await.map(action_response)
+}
+
+pub(crate) async fn stop_walk(
+    state: &ApiState,
+    identifier: &str,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, _) = action_client(state, identifier)?;
+    execute_action(state, pid, identity, ProtocolKind::Walk(WalkTarget::Cancel)).await
 }
 
 fn validate_route(

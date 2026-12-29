@@ -165,7 +165,7 @@ fn run(options: Options) -> Result<(), String> {
     for pid in roster.pids() {
         discover_maps_directory(&api_state, pid);
     }
-    let api_worker = api::start(options.listen, api_state.clone())
+    let api_worker = api::start(options.listen, api_state.clone(), options.mcp)
         .map_err(|error| format!("failed to listen on {}: {error}", options.listen))?;
     if !options.listen.ip().is_loopback() {
         tracing::warn!(
@@ -174,7 +174,7 @@ fn run(options: Options) -> Result<(), String> {
         );
     }
     tracing::info!(address = %api_worker.address(), auto_load = options.auto_load,
-        managed = options.managed, "HTTP API listening");
+        managed = options.managed, mcp = options.mcp, "HTTP API listening");
     tracing::debug!(loader_path = %loader_path.display(), dll_path = %dll_path.display(),
         "runtime paths resolved");
     tracing::debug!(maps_path = %api_state.maps_directory().as_deref().map_or_else(

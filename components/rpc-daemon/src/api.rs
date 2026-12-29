@@ -95,6 +95,7 @@ mod diagnostics;
 mod internal_messages;
 mod lifecycle;
 mod maps;
+mod mcp;
 mod schema;
 
 use clients::*;
@@ -599,7 +600,7 @@ impl Drop for ApiWorker {
     }
 }
 
-pub(crate) fn start(address: SocketAddrV4, state: ApiState) -> io::Result<ApiWorker> {
+pub(crate) fn start(address: SocketAddrV4, state: ApiState, mcp: bool) -> io::Result<ApiWorker> {
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
     let address = match listener.local_addr()? {
@@ -623,9 +624,12 @@ pub(crate) fn start(address: SocketAddrV4, state: ApiState) -> io::Result<ApiWor
                 let shutdown_deadline = worker_shutdown.clone();
                 let event_stream_shutdown = worker_shutdown.clone();
                 let mut server = Box::pin(
-                    axum::serve(listener, router_with_shutdown(state, event_stream_shutdown))
-                        .with_graceful_shutdown(graceful_shutdown.cancelled())
-                        .into_future(),
+                    axum::serve(
+                        listener,
+                        router_with_shutdown(state, event_stream_shutdown, mcp),
+                    )
+                    .with_graceful_shutdown(graceful_shutdown.cancelled())
+                    .into_future(),
                 );
                 let result = tokio::select! {
                     result = &mut server => result,
@@ -656,11 +660,11 @@ pub(crate) fn start(address: SocketAddrV4, state: ApiState) -> io::Result<ApiWor
 
 #[cfg(test)]
 fn router(state: ApiState) -> Router {
-    router_with_shutdown(state, Shutdown::new())
+    router_with_shutdown(state, Shutdown::new(), false)
 }
 
-fn router_with_shutdown(state: ApiState, shutdown: Shutdown) -> Router {
-    Router::<ApiState>::new()
+fn router_with_shutdown(state: ApiState, shutdown: Shutdown, mcp: bool) -> Router {
+    let router = Router::<ApiState>::new()
         .route("/health", get(health))
         .route("/maps/{map_id}/download", get(maps::download))
         .route("/clients", get(clients))
@@ -890,8 +894,13 @@ fn router_with_shutdown(state: ApiState, shutdown: Shutdown) -> Router {
         .merge(SwaggerUi::new("/docs/assets").url("/openapi.json", openapi()))
         .layer(from_fn(reject_request_body))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY))
-        .layer(Extension(shutdown))
-        .with_state(state)
+        .layer(Extension(shutdown));
+    let router = if mcp {
+        router.route_service("/mcp", mcp::service(state.clone()))
+    } else {
+        router
+    };
+    router.with_state(state)
 }
 
 async fn swagger_redirect() -> Redirect {

@@ -148,6 +148,6 @@ fn accepts_far_look_request_bodies() {
 fn refuses_an_occupied_port() {
     let held = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = held.local_addr().unwrap().port();
-    let result = start(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), state());
+    let result = start(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), state(), false);
     assert!(result.is_err());
 }

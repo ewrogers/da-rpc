@@ -19,10 +19,18 @@ pub(super) async fn load(
     Path(identifier): Path<String>,
     State(state): State<ApiState>,
 ) -> Result<(StatusCode, Json<LoadResult>), ApiError> {
-    let (pid, status) = tracked_status(&state, &identifier)?;
+    let (status, result) = load_client(&state, &identifier).await?;
+    Ok((status, Json(result)))
+}
+
+pub(super) async fn load_client(
+    state: &ApiState,
+    identifier: &str,
+) -> Result<(StatusCode, LoadResult), ApiError> {
+    let (pid, status) = tracked_status(state, identifier)?;
     match status {
         ClientSnapshotStatus::Connected => {
-            return Ok((StatusCode::OK, Json(LoadResult::unchanged(pid))));
+            return Ok((StatusCode::OK, LoadResult::unchanged(pid)));
         }
         ClientSnapshotStatus::Busy | ClientSnapshotStatus::Incompatible => {
             return Err(ApiError::new(
@@ -44,7 +52,7 @@ pub(super) async fn load(
     let lifecycle = Arc::clone(&state.lifecycle);
     let outcome = run_lifecycle(move || lifecycle.load(pid)).await?;
     state.emit(DaemonEvent::Status(ConnectionEvent::Connecting { pid }))?;
-    Ok((StatusCode::ACCEPTED, Json(LoadResult::from(outcome))))
+    Ok((StatusCode::ACCEPTED, LoadResult::from(outcome)))
 }
 
 #[utoipa::path(
@@ -65,10 +73,20 @@ pub(super) async fn unload(
     Path(identifier): Path<String>,
     State(state): State<ApiState>,
 ) -> Result<(StatusCode, Json<UnloadResult>), ApiError> {
-    let (pid, status) = tracked_status(&state, &identifier)?;
+    Ok((
+        StatusCode::OK,
+        Json(unload_client(&state, &identifier).await?),
+    ))
+}
+
+pub(super) async fn unload_client(
+    state: &ApiState,
+    identifier: &str,
+) -> Result<UnloadResult, ApiError> {
+    let (pid, status) = tracked_status(state, identifier)?;
     match status {
         ClientSnapshotStatus::NotLoaded => {
-            return Ok((StatusCode::OK, Json(UnloadResult::unchanged(pid))));
+            return Ok(UnloadResult::unchanged(pid));
         }
         ClientSnapshotStatus::Initializing => return Err(operation_in_progress(pid)),
         ClientSnapshotStatus::Connecting
@@ -82,7 +100,7 @@ pub(super) async fn unload(
     let lifecycle = Arc::clone(&state.lifecycle);
     let outcome = run_lifecycle(move || lifecycle.unload(pid)).await?;
     state.emit(DaemonEvent::Status(ConnectionEvent::NotLoaded { pid }))?;
-    Ok((StatusCode::OK, Json(UnloadResult::from(outcome))))
+    Ok(UnloadResult::from(outcome))
 }
 
 #[utoipa::path(

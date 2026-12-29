@@ -48,7 +48,7 @@ mod state;
 use ability::*;
 use feedback::*;
 pub(crate) use feedback::{SpellFeedback, SpellFeedbackTrackers};
-use look::*;
+pub(crate) use look::LookResult;
 use pickup_feedback::*;
 pub(crate) use pickup_feedback::{PickupFeedback, PickupFeedbackTrackers};
 pub(crate) use state::*;

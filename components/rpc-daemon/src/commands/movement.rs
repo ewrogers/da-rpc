@@ -24,10 +24,15 @@ pub(crate) struct WalkDirectionOptions {
     direction: ActionDirection,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline)]
 pub(crate) struct Destination {
+    #[schemars(range(min = 0))]
     pub(crate) x: i32,
+    #[schemars(range(min = 0))]
     pub(crate) y: i32,
 }
 

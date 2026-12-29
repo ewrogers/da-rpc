@@ -366,31 +366,41 @@ impl MessageQuery {
                     .collect::<Result<_, _>>()
             })
             .transpose()?;
-        let since = self
-            .since
-            .map(|value| {
-                DateTime::parse_from_rfc3339(&value)
-                    .map(|timestamp| timestamp.with_timezone(&Utc))
-                    .map_err(|_| {
-                        invalid_message_query(
-                            "since must be an ISO 8601 timestamp with a UTC offset",
-                        )
-                    })
-            })
-            .transpose()?;
-        let count = self.count.unwrap_or(DEFAULT_MESSAGE_COUNT);
-        if count == 0 || count > MAX_MESSAGE_COUNT {
-            return Err(invalid_message_query(format!(
-                "count must be between 1 and {MAX_MESSAGE_COUNT}"
-            )));
-        }
-        Ok(MessageFilter {
+        message_filter(
             channels,
-            since,
-            skip: self.skip.unwrap_or(0),
-            count,
-        })
+            self.since.as_deref(),
+            self.skip.unwrap_or(0),
+            self.count.unwrap_or(DEFAULT_MESSAGE_COUNT),
+        )
     }
+}
+
+pub(super) fn message_filter(
+    channels: Option<std::collections::BTreeSet<MessageChannel>>,
+    since: Option<&str>,
+    skip: usize,
+    count: usize,
+) -> Result<MessageFilter, ApiError> {
+    let since = since
+        .map(|value| {
+            DateTime::parse_from_rfc3339(value)
+                .map(|timestamp| timestamp.with_timezone(&Utc))
+                .map_err(|_| {
+                    invalid_message_query("since must be an ISO 8601 timestamp with a UTC offset")
+                })
+        })
+        .transpose()?;
+    if count == 0 || count > MAX_MESSAGE_COUNT {
+        return Err(invalid_message_query(format!(
+            "count must be between 1 and {MAX_MESSAGE_COUNT}"
+        )));
+    }
+    Ok(MessageFilter {
+        channels,
+        since,
+        skip,
+        count,
+    })
 }
 
 pub(super) fn invalid_message_query(message: impl Into<String>) -> ApiError {

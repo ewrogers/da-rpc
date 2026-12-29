@@ -27,8 +27,8 @@ pub(crate) async fn look(
     State(state): State<ApiState>,
     Path(identifier): Path<String>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
-    let (pid, identity, _) = action_client(&state, &identifier)?;
-    submit_action(&state, pid, identity, ProtocolKind::Look(LookTarget::Ahead)).await
+    let (_, _, status) = inspect(&state, &identifier, None).await?;
+    Ok(action_response(status))
 }
 
 #[utoipa::path(
@@ -54,19 +54,28 @@ pub(crate) async fn far_look(
     request: Result<Json<FarLookOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    validate_destination(pid, &snapshot, request.position)?;
-    let x = u16::try_from(request.position.x)
-        .map_err(|_| invalid_destination(pid, "position x exceeds the FarLook wire range"))?;
-    let y = u16::try_from(request.position.y)
-        .map_err(|_| invalid_destination(pid, "position y exceeds the FarLook wire range"))?;
-    submit_action(
-        &state,
-        pid,
-        identity,
-        ProtocolKind::Look(LookTarget::Tile { x, y }),
-    )
-    .await
+    let (_, _, status) = inspect(&state, &identifier, Some(request.position)).await?;
+    Ok(action_response(status))
+}
+
+pub(crate) async fn inspect(
+    state: &ApiState,
+    identifier: &str,
+    position: Option<Destination>,
+) -> Result<(ClientIdentity, u32, CommandStatus), ApiError> {
+    let (pid, identity, snapshot) = action_client(state, identifier)?;
+    let target = if let Some(position) = position {
+        validate_destination(pid, &snapshot, position)?;
+        let x = u16::try_from(position.x)
+            .map_err(|_| invalid_destination(pid, "position x exceeds the FarLook wire range"))?;
+        let y = u16::try_from(position.y)
+            .map_err(|_| invalid_destination(pid, "position y exceeds the FarLook wire range"))?;
+        LookTarget::Tile { x, y }
+    } else {
+        LookTarget::Ahead
+    };
+    let status = execute_action(state, pid, identity, ProtocolKind::Look(target)).await?;
+    Ok((identity, snapshot.event_sequence, status))
 }
 
 fn invalid_destination(pid: u32, message: &'static str) -> ApiError {

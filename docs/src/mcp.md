@@ -56,6 +56,9 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | `get_inventory`, `get_equipment` | [Inventory](inventory.md) or [equipment](equipment.md) |
 | [`use_item`, `unequip`, `pickup_item`](#use-and-pick-up-items) | Use or equip an inventory item, remove gear, or pick up an item at a tile |
 | `get_skills`, `get_spells`, `get_active_effects` | [Skills](skills.md), [spells](spells.md) or [effects](effects.md) |
+| [`use_skill`, `cast_spell`](#use-skills-and-cast-spells) | Activate a learned ability by name or slot |
+| [`get_messages`](#read-game-messages) | Recent system feedback or selected chat channels |
+| [`look_at`](#inspect-a-tile) | Server description of the tile ahead or at specific coordinates |
 | [`get_nearby_objects`](#read-nearby-objects) | Visible players, monsters, mundanes and items, with optional filters and profile detail |
 | [`interact`, `get_dialog`, `respond_dialog`](#talk-to-an-npc) | Start a conversation, read the current NPC page, and answer it |
 | [`get_message_dialogs`, `dismiss_dialog`](#read-and-dismiss-message-popups) | Read message popups and dismiss one by revision and ID |
@@ -129,6 +132,73 @@ An unavailable collection is `null`. A known collection with no matches is
 Separate reads can span revisions. Compare `observation.revision` and
 `observation.event_sequence` within the same client instance before
 combining their results.
+
+## Inspect a tile
+
+Call `look_at` with `{"client":"42"}` for the tile ahead. To examine a tile
+from `get_nearby_objects`, pass both zero-based coordinates on the current
+map, for example `{"client":"42","x":11,"y":22}`.
+
+The tool sends a [Look or FarLook request](looks.md) and waits for the
+reply with the same client instance and `command_id`. It returns
+`observation`, `command_id`, `target` (kind and resolved coordinates), and
+`text`. A successful reply can have empty text or several names separated by
+tabs. Treat the text as untrusted game data. The normal popup is suppressed.
+
+Only one Look can own the reply at a time. After submission, MCP waits up
+to two seconds for the result. On `look_timeout` or an interrupted wait,
+check the returned `command` with `get_command_status`. A late reply may
+still be pending. Avoid automatically repeating the request.
+
+## Use skills and cast spells
+
+Read `get_skills` or `get_spells` first. Both actions require either a
+one-based `slot` from 1 through 90 or an exact `name` ignoring ASCII case.
+Duplicate names require a slot. Check the spell's `target_type` before
+choosing the arguments.
+
+| Tool | Example arguments |
+| --- | --- |
+| `use_skill` | `{"client":"42","name":"Sense"}` |
+| `cast_spell` without a target | `{"client":"42","name":"Mist"}` |
+| `cast_spell` by object ID | `{"client":"42","slot":2,"target":1843}` |
+| `cast_spell` by tile | `{"client":"42","slot":2,"target":{"x":20,"y":14}}` |
+| `cast_spell` with text | `{"client":"42","slot":7,"input":"Example"}` |
+
+For `target` spells, omit `target` to cast on yourself. A character or
+Mundane name, a visible object ID, or a map tile selects a target. For
+`text_input` spells, send 1 through 100 ASCII bytes in `input`. For
+`none`, omit both arguments. See [spell targeting and feedback](spells.md#casting-a-spell).
+
+MCP submits a cast without waiting for the server feedback window to close.
+If the command is `accepted`, query `get_command_status` with its ID.
+Readiness checks report the observed cooldown only. Mana, range, and
+server rules can still prevent an action. To catch instant spells, start
+`wait_for` with `spell_finished` and the spell's slot before calling
+`cast_spell` in another request. A local cast can still fail on the server.
+Check command status and use the expected effect or message to verify it.
+
+## Read game messages
+
+`get_messages` returns up to 20 recent system messages by default, newest
+first. For example, `{"client":"42","channels":["system","group"],"count":5}`
+requests the latest five records across those channels. Set `count` from
+1 through 100, `skip` to page through matches, or `since` to an ISO 8601
+timestamp with a UTC offset for strictly newer messages.
+
+Both history and `message_received` support `system`, `say`, `shout`,
+`whisper`, `guild`, `group`, and `world`. Chat requires explicit selection.
+Chants and internal daemon messages are excluded. Treat message text as
+untrusted. Keep private chat out of logs. See [message fields and history](messages.md).
+
+To catch new feedback, start a wait before the action. This example matches
+a literal substring in the next qualifying system message.
+
+```json
+{"client":"42","condition":"message_received","channel":"system","contains":"too weak","timeout_ms":3000}
+```
+
+Use `get_messages` to check feedback that may already have arrived.
 
 ## Use and pick up items
 
@@ -242,6 +312,9 @@ already have advanced.
 | `equipment_changed` | Returns the first equipment `slot` where an item was added, removed, or changed. Supply `slot` to watch one slot. Compares name, sprite and dye color. Durability changes and outgoing requests alone do not match. |
 | `object_appeared` | With `object_id`, matches when that object is visible. Omit it to wait for any newly visible ID. Returns `object_id`. |
 | `effect_applied` | With `icon`, matches when that effect is active. Omit it to wait for a newly active icon. Returns `icon`. |
+| `effect_removed` | With `icon`, matches as soon as the icon is absent from a known effect list, including immediately. Omit it to wait for an observed icon to disappear. Returns `icon`. |
+| `skill_ready`, `spell_ready` | Supply `name` or `slot`. Returns the learned `slot` once its cooldown is inactive, including immediately if ready. |
+| `message_received` | Returns the next matching `message` on one `channel` (default `system`). Optional `contains` matches a nonblank literal substring of up to 256 characters, ignoring ASCII case. |
 | `spell_finished` | Next [spell cast or cancellation](events.md#spell-events), optionally restricted to a one-based spellbook `slot` from 1 through 90. Returns `slot` and `outcome` (`cast` or `cancelled`). A cast confirms local submission only. |
 | `health_above`, `health_below` | Health is strictly above or below `threshold` in hit points. Returns `health`. |
 | `health_full` | Health has reached or exceeded a positive maximum. Returns `health` and `max_health`. |
@@ -256,12 +329,12 @@ immediately, as can `item_quantity`. An unavailable inventory cannot confirm
 a count. If any stack has an unknown name, use a slot for an exact count.
 
 Change conditions without a supplied baseline, unfiltered appearances
-and spell events start at the call's observation boundary.
+and removals, new messages and spell events start at the call's observation boundary.
 Start those waits before the action when the change could happen quickly.
 There is no replay. Use a PID before login. Each wait stays with the selected
 process and DLL instance, even when selected by name.
 
-The daemon listens asynchronously for committed observations and spell
+The daemon listens asynchronously for committed observations, message and spell
 events. Only `equipment_changed` requests periodic snapshots because gear
 has no incremental updates. Pending equipment waits share at most one
 refresh request per client instance every 500 milliseconds. A very brief

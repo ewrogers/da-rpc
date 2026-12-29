@@ -88,7 +88,7 @@ pub(crate) const WORKER_CAPACITY: usize = 16;
 
 const ROUTE_TIMEOUT: Duration = Duration::from_secs(2);
 const SPELL_CAST_TIMEOUT_MS: u16 = DEFAULT_COMMAND_TIMEOUT_MS + DEFAULT_COMMAND_TIMEOUT_MS / 10;
-const LOOK_TIMEOUT_MS: u16 = 2_000;
+pub(crate) const LOOK_TIMEOUT_MS: u16 = 2_000;
 const MAX_SKILL_NAME_BYTES: usize = 128;
 const MAX_SPELL_NAME_BYTES: usize = 128;
 
@@ -289,7 +289,7 @@ pub(crate) struct DiagnosticOptions {
 pub(crate) struct CommandStatus {
     pid: u32,
     instance_id: String,
-    command_id: u32,
+    pub(crate) command_id: u32,
     /// Resync correlation ID, equal to command_id and present only for resync commands.
     #[serde(skip_serializing_if = "Option::is_none")]
     resync_id: Option<u32>,
@@ -699,6 +699,16 @@ async fn execute_action(
     identity: ClientIdentity,
     kind: ProtocolKind,
 ) -> Result<CommandStatus, ApiError> {
+    execute_action_with_wait(state, pid, identity, kind, MAX_COMMAND_WAIT_MS).await
+}
+
+async fn execute_action_with_wait(
+    state: &ApiState,
+    pid: u32,
+    identity: ClientIdentity,
+    kind: ProtocolKind,
+    wait_ms: u16,
+) -> Result<CommandStatus, ApiError> {
     let timeout_ms = match kind {
         // The client dispatcher can pause just beyond one second while a prior
         // spell advances through its native cast sequence. Give casts 10%
@@ -714,7 +724,7 @@ async fn execute_action(
         CommandOperation::Submit {
             kind,
             timeout_ms,
-            wait_ms: MAX_COMMAND_WAIT_MS,
+            wait_ms,
         },
     )
     .await?;

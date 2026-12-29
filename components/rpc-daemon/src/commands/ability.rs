@@ -1,4 +1,24 @@
 use super::*;
+use rmcp::schemars;
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+#[schemars(extend("not" = {"required": ["slot", "name"]}))]
+pub(crate) enum AbilitySelector {
+    Slot {
+        /// One-based learned skill or spell slot.
+        #[schemars(range(min = 1, max = MAX_SKILL_SLOT))]
+        slot: u8,
+    },
+    Name {
+        /// Exact learned name, ignoring ASCII case. Use a slot for duplicate names.
+        #[schemars(length(min = 1, max = MAX_SKILL_NAME_BYTES))]
+        name: String,
+    },
+}
+
+const _: () =
+    assert!(MAX_SKILL_SLOT == MAX_SPELL_SLOT && MAX_SKILL_NAME_BYTES == MAX_SPELL_NAME_BYTES);
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -19,11 +39,12 @@ pub(crate) enum UseSkillOptions {
     Name(SkillNameOptions),
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema)]
 #[serde(untagged)]
+#[schemars(inline)]
 pub(crate) enum SpellTargetOptions {
-    Name(String),
-    Id(u32),
+    Name(#[schemars(length(min = 1, max = MAX_SPELL_NAME_BYTES))] String),
+    Id(#[schemars(range(min = 1))] u32),
     Tile(Destination),
 }
 
@@ -79,9 +100,31 @@ pub(crate) async fn use_skill(
     request: Result<Json<UseSkillOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let slot = resolve_skill(pid, &snapshot, request)?;
-    submit_action(&state, pid, identity, ProtocolKind::UseSkill(slot)).await
+    let selector = match request {
+        UseSkillOptions::Slot(options) => AbilitySelector::Slot { slot: options.slot },
+        UseSkillOptions::Name(options) => AbilitySelector::Name { name: options.name },
+    };
+    activate_skill(&state, &identifier, &selector)
+        .await
+        .map(action_response)
+}
+
+pub(crate) async fn activate_skill(
+    state: &ApiState,
+    identifier: &str,
+    selector: &AbilitySelector,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = action_client(state, identifier)?;
+    let skill = learned_skill(pid, &snapshot, selector)?;
+    let slot = SkillSlot::new(skill.slot).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "invalid_skillbook",
+            "the retained skillbook contains an invalid slot",
+            Some(pid),
+        )
+    })?;
+    execute_action(state, pid, identity, ProtocolKind::UseSkill(slot)).await
 }
 
 #[utoipa::path(post, path = "/clients/{client}/skills/swap", params(("client" = String, Path)), request_body = SwapSlotsOptions, responses((status = 200, body = CommandStatus), (status = 202, body = CommandStatus), (status = 400, body = crate::api::ErrorState), (status = 404, body = crate::api::ErrorState), (status = 409, body = crate::api::ErrorState)))]
@@ -142,9 +185,33 @@ pub(crate) async fn cast_spell(
     request: Result<Json<CastSpellOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let cast = resolve_spell(pid, &snapshot, request)?;
-    submit_action(&state, pid, identity, ProtocolKind::CastSpell(cast)).await
+    let (selector, target, input) = match request {
+        CastSpellOptions::Slot(o) => (AbilitySelector::Slot { slot: o.slot }, o.target, o.input),
+        CastSpellOptions::Name(o) => (AbilitySelector::Name { name: o.name }, o.target, o.input),
+    };
+    start_spell(
+        &state,
+        &identifier,
+        &selector,
+        target,
+        input.as_deref(),
+        MAX_COMMAND_WAIT_MS,
+    )
+    .await
+    .map(action_response)
+}
+
+pub(crate) async fn start_spell(
+    state: &ApiState,
+    identifier: &str,
+    selector: &AbilitySelector,
+    target: Option<SpellTargetOptions>,
+    input: Option<&str>,
+    wait_ms: u16,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = action_client(state, identifier)?;
+    let cast = resolve_spell(pid, &snapshot, selector, target, input)?;
+    execute_action_with_wait(state, pid, identity, ProtocolKind::CastSpell(cast), wait_ms).await
 }
 
 #[utoipa::path(post, path = "/clients/{client}/spells/swap", params(("client" = String, Path)), request_body = SwapSlotsOptions, responses((status = 200, body = CommandStatus), (status = 202, body = CommandStatus), (status = 400, body = crate::api::ErrorState), (status = 404, body = crate::api::ErrorState), (status = 409, body = crate::api::ErrorState)))]
@@ -179,11 +246,12 @@ pub(crate) async fn swap_spells(
     )
     .await
 }
-fn resolve_skill(
+
+pub(crate) fn learned_skill<'a>(
     pid: u32,
-    snapshot: &GameSnapshot,
-    request: UseSkillOptions,
-) -> Result<SkillSlot, ApiError> {
+    snapshot: &'a GameSnapshot,
+    request: &AbilitySelector,
+) -> Result<&'a Skill, ApiError> {
     let skills = snapshot
         .character
         .as_ref()
@@ -197,8 +265,8 @@ fn resolve_skill(
             )
         })?;
     match request {
-        UseSkillOptions::Slot(options) => {
-            let slot = SkillSlot::new(options.slot).ok_or_else(|| {
+        AbilitySelector::Slot { slot } => {
+            let slot = SkillSlot::new(*slot).ok_or_else(|| {
                 ApiError::new(
                     StatusCode::BAD_REQUEST,
                     "invalid_skill_slot",
@@ -208,12 +276,11 @@ fn resolve_skill(
             })?;
             skills
                 .iter()
-                .any(|skill| skill.slot == slot.get())
-                .then_some(slot)
+                .find(|skill| skill.slot == slot.get())
                 .ok_or_else(|| skill_not_found(pid))
         }
-        UseSkillOptions::Name(options) => {
-            if options.name.is_empty() || options.name.len() > MAX_SKILL_NAME_BYTES {
+        AbilitySelector::Name { name: requested } => {
+            if requested.trim().is_empty() || requested.len() > MAX_SKILL_NAME_BYTES {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,
                     "invalid_skill_name",
@@ -225,7 +292,7 @@ fn resolve_skill(
                 skill
                     .name
                     .as_deref()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(&options.name))
+                    .is_some_and(|name| name.eq_ignore_ascii_case(requested))
             });
             let skill = matches.next().ok_or_else(|| skill_not_found(pid))?;
             if matches.next().is_some() {
@@ -236,14 +303,7 @@ fn resolve_skill(
                     Some(pid),
                 ));
             }
-            SkillSlot::new(skill.slot).ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::CONFLICT,
-                    "invalid_skillbook",
-                    "the retained skillbook contains an invalid slot",
-                    Some(pid),
-                )
-            })
+            Ok(skill)
         }
     }
 }
@@ -257,11 +317,11 @@ fn skill_not_found(pid: u32) -> ApiError {
     )
 }
 
-fn resolve_spell(
+pub(crate) fn learned_spell<'a>(
     pid: u32,
-    snapshot: &GameSnapshot,
-    request: CastSpellOptions,
-) -> Result<SpellCast, ApiError> {
+    snapshot: &'a GameSnapshot,
+    request: &AbilitySelector,
+) -> Result<&'a Spell, ApiError> {
     let spells = snapshot
         .character
         .as_ref()
@@ -274,9 +334,9 @@ fn resolve_spell(
                 Some(pid),
             )
         })?;
-    let (slot, target, input) = match request {
-        CastSpellOptions::Slot(options) => {
-            let slot = SpellSlot::new(options.slot).ok_or_else(|| {
+    match request {
+        AbilitySelector::Slot { slot } => {
+            let slot = SpellSlot::new(*slot).ok_or_else(|| {
                 ApiError::new(
                     StatusCode::BAD_REQUEST,
                     "invalid_spell_slot",
@@ -284,15 +344,18 @@ fn resolve_spell(
                     Some(pid),
                 )
             })?;
-            (slot, options.target, options.input)
+            spells
+                .iter()
+                .find(|spell| spell.slot == slot.get())
+                .ok_or_else(|| spell_not_found(pid))
         }
-        CastSpellOptions::Name(options) => {
-            validate_spell_name(pid, &options.name)?;
+        AbilitySelector::Name { name: requested } => {
+            validate_spell_name(pid, requested)?;
             let mut matches = spells.iter().filter(|spell| {
                 spell
                     .name
                     .as_deref()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(&options.name))
+                    .is_some_and(|name| name.eq_ignore_ascii_case(requested))
             });
             let spell = matches.next().ok_or_else(|| spell_not_found(pid))?;
             if matches.next().is_some() {
@@ -303,26 +366,32 @@ fn resolve_spell(
                     Some(pid),
                 ));
             }
-            let slot = SpellSlot::new(spell.slot).ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::CONFLICT,
-                    "invalid_spellbook",
-                    "the retained spellbook contains an invalid slot",
-                    Some(pid),
-                )
-            })?;
-            (slot, options.target, options.input)
+            Ok(spell)
         }
-    };
-    let spell = spells
-        .iter()
-        .find(|spell| spell.slot == slot.get())
-        .ok_or_else(|| spell_not_found(pid))?;
+    }
+}
+
+fn resolve_spell(
+    pid: u32,
+    snapshot: &GameSnapshot,
+    selector: &AbilitySelector,
+    target: Option<SpellTargetOptions>,
+    input: Option<&str>,
+) -> Result<SpellCast, ApiError> {
+    let spell = learned_spell(pid, snapshot, selector)?;
+    let slot = SpellSlot::new(spell.slot).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "invalid_spellbook",
+            "the retained spellbook contains an invalid slot",
+            Some(pid),
+        )
+    })?;
     let arguments = match spell.target_type {
         ModelSpellTargetType::None if target.is_none() && input.is_none() => SpellArguments::None,
         ModelSpellTargetType::TextInput if target.is_none() => {
             let input = input.ok_or_else(|| invalid_spell_arguments(pid, "input is required"))?;
-            let input = SpellInput::new(&input).ok_or_else(|| {
+            let input = SpellInput::new(input).ok_or_else(|| {
                 invalid_spell_arguments(
                     pid,
                     format!("input must contain from 1 through {MAX_SPELL_INPUT_LEN} ASCII bytes"),
@@ -377,7 +446,7 @@ fn resolve_spell_target(
                 .ok_or_else(|| target_not_found(pid))
         }
         SpellTargetOptions::Name(name) => {
-            if name.is_empty() || name.len() > MAX_SPELL_NAME_BYTES {
+            if name.trim().is_empty() || name.len() > MAX_SPELL_NAME_BYTES {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,
                     "invalid_spell_target_name",
@@ -465,7 +534,7 @@ const fn tile_distance(left_x: i32, left_y: i32, right_x: i32, right_y: i32) -> 
 }
 
 fn validate_spell_name(pid: u32, name: &str) -> Result<(), ApiError> {
-    if name.is_empty() || name.len() > MAX_SPELL_NAME_BYTES {
+    if name.trim().is_empty() || name.len() > MAX_SPELL_NAME_BYTES {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "invalid_spell_name",

@@ -7,7 +7,9 @@ use crate::{
 use axum::Router;
 use serde_json::json;
 
+mod abilities;
 mod dialogs;
+mod feedback;
 mod inventory;
 mod nearby;
 mod observations;
@@ -50,6 +52,21 @@ async fn call(app: &Router, name: &str, arguments: Value) -> Value {
     reply["result"].clone()
 }
 
+fn accepted(kind: CommandKind) -> CommandReply {
+    CommandReply::Result(CommandResult::Status(CommandStatus {
+        command_id: 13,
+        kind,
+        state: CommandState::Accepted,
+        enqueued_tick_ms: 10,
+        deadline_tick_ms: 1010,
+        started_tick_ms: None,
+        completed_tick_ms: None,
+        execution_us: None,
+        main_thread_id: None,
+        failure: None,
+    }))
+}
+
 async fn routed(
     snapshot: ModelClientSnapshot,
     name: &str,
@@ -79,23 +96,10 @@ async fn routed(
         if let Some(kind) = expected {
             let call = receive();
             assert!(matches!(call.operation,
-                ClientOperation::Command(CommandOperation::Submit { kind: actual, .. })
-                if actual == kind
+                ClientOperation::Command(CommandOperation::Submit { kind: actual, wait_ms, .. })
+                if actual == kind && (!matches!(kind, CommandKind::CastSpell(_)) || wait_ms == 0)
             ));
-            call.reply
-                .send(CommandReply::Result(CommandResult::Status(CommandStatus {
-                    command_id: 13,
-                    kind,
-                    state: CommandState::Accepted,
-                    enqueued_tick_ms: 10,
-                    deadline_tick_ms: 1010,
-                    started_tick_ms: None,
-                    completed_tick_ms: None,
-                    execution_us: None,
-                    main_thread_id: None,
-                    failure: None,
-                })))
-                .unwrap();
+            call.reply.send(accepted(kind)).unwrap();
         }
         receiver
     });
@@ -150,6 +154,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_nearby_objects",
         "wait_for",
         "get_message_dialogs",
+        "get_messages",
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], true);
     }
@@ -160,6 +165,9 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "use_item",
         "unequip",
         "pickup_item",
+        "use_skill",
+        "cast_spell",
+        "look_at",
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], false);
     }
@@ -190,7 +198,48 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 18);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 22);
+    let condition = |name: &str| {
+        wait["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["properties"]["condition"]["const"] == name)
+            .unwrap()
+    };
+    for input in [
+        &find("use_skill")["inputSchema"],
+        &find("cast_spell")["inputSchema"],
+        condition("skill_ready"),
+        condition("spell_ready"),
+    ] {
+        assert_eq!(input["not"]["required"], json!(["slot", "name"]), "{input}");
+        assert_eq!(input["anyOf"][0]["properties"]["slot"]["maximum"], 90);
+    }
+    let cast = &find("cast_spell")["inputSchema"];
+    assert_eq!(
+        cast["allOf"][0]["not"]["required"],
+        json!(["target", "input"])
+    );
+    assert_eq!(cast["properties"]["input"]["maxLength"], 100);
+    let messages = &find("get_messages")["inputSchema"]["properties"];
+    assert_eq!(messages["channels"]["default"], json!(["system"]));
+    assert_eq!(
+        messages["channels"]["items"]["enum"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
+    assert_eq!(messages["count"]["maximum"], 100);
+    assert_eq!(
+        condition("message_received")["properties"]["channel"]["default"],
+        "system"
+    );
+    assert_eq!(
+        find("look_at")["inputSchema"]["dependentRequired"]["x"],
+        json!(["y"])
+    );
     let quantity = wait["oneOf"]
         .as_array()
         .unwrap()

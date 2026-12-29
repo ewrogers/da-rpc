@@ -90,6 +90,7 @@ struct Ui {
     maps: TextInput,
     folder: Button,
     endpoint: TextInput,
+    cursor: CheckBox,
     intro: CheckBox,
     notice_skip: CheckBox,
     multiple: CheckBox,
@@ -218,6 +219,12 @@ impl Ui {
                 "Use the game's default server, or enter host:port",
                 500,
             )?,
+            cursor: check(
+                274,
+                378,
+                "Fix cursor flicker (experimental)",
+                game.fix_cursor,
+            )?,
             intro: check(20, 322, "Skip intro video", game.skip_intro)?,
             notice_skip: check(274, 322, "Skip title notice", game.skip_notice)?,
             multiple: check(20, 350, "Allow multiple clients", game.allow_multiple)?,
@@ -269,6 +276,7 @@ impl Ui {
             launch: Launch {
                 client_path: self.game.text().trim().to_owned(),
                 server: (!server.is_empty()).then_some(server),
+                fix_cursor: checked(&self.cursor),
                 skip_intro: checked(&self.intro),
                 skip_notice: checked(&self.notice_skip),
                 allow_multiple: checked(&self.multiple),

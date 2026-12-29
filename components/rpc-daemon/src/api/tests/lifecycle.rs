@@ -61,6 +61,7 @@ fn accepts_a_full_client_path_and_defaults_the_server_port() {
         options.client_path,
         std::path::PathBuf::from(r"D:\Games\Dark Ages\Darkages.exe")
     );
+    assert!(!options.fix_cursor);
     assert!(options.skip_exchange_alerts);
     assert!(options.show_items_with_alt);
     let server = options.server.unwrap();
@@ -68,13 +69,12 @@ fn accepts_a_full_client_path_and_defaults_the_server_port() {
     assert_eq!(server.port, 2610);
 
     let request: LaunchOptions = serde_json::from_str(
-        r#"{"client_path":"D:\\Games\\Dark Ages\\Darkages.exe","server":"127.0.0.1:3000"}"#,
+        r#"{"client_path":"D:\\Games\\Dark Ages\\Darkages.exe","fix_cursor":true,"server":"127.0.0.1:3000"}"#,
     )
     .unwrap();
-    let server = ManagedLaunchOptions::try_from(request)
-        .unwrap()
-        .server
-        .unwrap();
+    let options = ManagedLaunchOptions::try_from(request).unwrap();
+    assert!(options.fix_cursor);
+    let server = options.server.unwrap();
     assert_eq!(server.host, "127.0.0.1");
     assert_eq!(server.port, 3000);
 
@@ -106,6 +106,7 @@ fn rejects_invalid_server_strings() {
             allow_multiple: false,
             show_items_with_alt: false,
             skip_exchange_alerts: false,
+            fix_cursor: false,
             skip_intro: false,
             skip_notice: false,
             server: Some(server.into()),

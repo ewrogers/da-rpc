@@ -1,9 +1,11 @@
 //! Integration boundary for the supported Dark Ages 7.41 game client.
 
+mod cursor;
 mod ground_items;
 mod runtime;
 mod state;
 
+pub use cursor::FIX_CURSOR_PATCHES;
 pub use ground_items::{GROUND_ITEM_REVEAL_PATCH, GroundItemRevealPatch};
 
 pub use runtime::{
@@ -264,8 +266,8 @@ mod tests {
     use super::{
         ALLOW_MULTIPLE_PATCHES, BOOTSTRAP_SEQUENCE_PATCH, COMMAND_LINE_ENDPOINT_PATCHES,
         ClientExecutable, DEFAULT_RUNTIME_PATCHES, DISABLE_ENDPOINT_FALLBACK_PATCHES,
-        EXECUTABLE_SHA256, EXECUTABLE_SIZE, SKIP_EXCHANGE_ALERTS_PATCHES, SKIP_INTRO_PATCHES,
-        SKIP_NOTICE_PATCHES, executable_sha256,
+        EXECUTABLE_SHA256, EXECUTABLE_SIZE, FIX_CURSOR_PATCHES, SKIP_EXCHANGE_ALERTS_PATCHES,
+        SKIP_INTRO_PATCHES, SKIP_NOTICE_PATCHES, executable_sha256,
     };
     use std::{fs, process};
 
@@ -285,12 +287,14 @@ mod tests {
             .chain(ALLOW_MULTIPLE_PATCHES)
             .chain(COMMAND_LINE_ENDPOINT_PATCHES)
             .chain(DISABLE_ENDPOINT_FALLBACK_PATCHES)
+            .chain(FIX_CURSOR_PATCHES)
             .chain(SKIP_INTRO_PATCHES)
             .chain(SKIP_NOTICE_PATCHES)
             .chain(SKIP_EXCHANGE_ALERTS_PATCHES)
             .collect::<Vec<_>>();
 
-        assert_eq!(patches.len(), 11);
+        assert_eq!(FIX_CURSOR_PATCHES.len(), 8);
+        assert_eq!(patches.len(), 11 + FIX_CURSOR_PATCHES.len());
 
         for patch in &patches {
             assert!(!patch.expected.is_empty());

@@ -148,6 +148,9 @@ pub(super) struct LaunchOptions {
     /// Replace completed and cancelled exchange alerts with floating messages.
     #[serde(default)]
     pub(super) skip_exchange_alerts: bool,
+    /// Compose the software cursor with the scene before presentation (experimental).
+    #[serde(default)]
+    pub(super) fix_cursor: bool,
     /// Skip the introductory video.
     #[serde(default)]
     pub(super) skip_intro: bool,
@@ -170,6 +173,7 @@ impl TryFrom<LaunchOptions> for ManagedLaunchOptions {
             allow_multiple: options.allow_multiple,
             show_items_with_alt: options.show_items_with_alt,
             skip_exchange_alerts: options.skip_exchange_alerts,
+            fix_cursor: options.fix_cursor,
             skip_intro: options.skip_intro,
             skip_notice: options.skip_notice,
             server,

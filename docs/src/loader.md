@@ -62,7 +62,7 @@ loader [--json] inspect <pid>
 loader [--json] attach [--diagnostics hook-timing] <pid> <dll-path>
 loader [--json] detach <pid> <dll-path>
 loader [--json] launch [--allow-multiple] [--diagnostics hook-timing] [--server <host[:port]>] \
-    [--show-items-with-alt] [--skip-intro] [--skip-notice] [--skip-exchange-alerts] \
+    [--show-items-with-alt] [--fix-cursor] [--skip-intro] [--skip-notice] [--skip-exchange-alerts] \
     <executable-path> <dll-path> [-- <argument>...]
 ```
 
@@ -87,7 +87,7 @@ loader.exe --json attach 3780 .\darpc.dll
 loader.exe detach 3780 .\darpc.dll
 ```
 
-The six optional launch patches are independent, may be combined, and are
+The seven optional launch patches are independent, may be combined, and are
 disabled by default. Every supported-client launch also applies a mandatory
 bootstrap sequence patch before the child resumes. It resets the outgoing
 encrypted-packet sequence in the communications worker immediately before
@@ -108,6 +108,7 @@ starting it partially patched.
 | `--allow-multiple` | Bypasses the local `Nexon.SingleInstance` result check. |
 | `--server <host[:port]>` | Resolves the host to IPv4, enables the client's positional endpoint parser, and disables fallback to the official endpoint. The default port is 2610. |
 | `--show-items-with-alt` | Reveals up to 255 ground items as translucent hints while either Alt key is held, including items hidden behind static map art. |
+| `--fix-cursor` | Experimental. Compose the cursor with the scene before presenting each frame. See [cursor testing](#testing-the-cursor-fix). |
 | `--skip-intro` | Enters the client's normal post-video state directly. |
 | `--skip-notice` | Hides both notice-window paths, enables early title-menu pointer input, and removes the fixed one-second transfer delay while preserving normal notice and transfer processing. |
 | `--skip-exchange-alerts` | Replaces the one-button alert shown after a player exchange completes or is cancelled with the same text in the floating game-message bar. Exchange state and item or gold transfers are unchanged. |
@@ -116,6 +117,29 @@ starting it partially patched.
 its hooks. It is accepted by both `attach` and `launch`. The same mode can be
 enabled or disabled later over IPC, so reinjection is not required for routine
 diagnosis. Omitting the option keeps timing disabled.
+
+### Testing the cursor fix
+
+```powershell
+.\loader.exe launch --fix-cursor --skip-intro --skip-notice "C:\Dark Ages\Darkages.exe" .\darpc.dll
+```
+
+The fix is off by default. It applies only to the verified 7.41 build at
+launch. Restart without the option to restore normal drawing. The DLL and
+the game executable on disk stay unchanged.
+
+Mouse messages still update the cursor bounds and dispatch input. They ask
+the existing screen timer to present the next image. A separate 640 by 480
+surface receives the clean scene and the clipped cursor before the client's
+usual display conversion. A failed surface copy queues a retry. The final
+display driver can still drop a frame.
+
+The extra full-frame copy costs time and memory. Movement can wait for the
+next redraw check, normally scheduled 10 ms after the previous callback.
+Compare slow and rapid movement over title art, quick reversals, the four
+edges, and a stationary cursor over animation. Check for trails, wrong
+background pixels, flicker and added delay separately. Also test switching
+away and back. Windows startup testing alone cannot establish Wine behavior.
 
 ### Standard launch profile
 

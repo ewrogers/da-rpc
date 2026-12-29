@@ -39,6 +39,7 @@ Right-click for **Launch Client**, **Show settings**, **Copy MCP URL** or
   existing directory or leave it blank. An external daemon keeps its own paths.
 - **Game server** accepts a hostname or IPv4 address with an optional port.
   The default override port is 2610. Use only a server you trust.
+- **Fix cursor flicker (experimental)** enables [single-frame cursor drawing](loader.md#testing-the-cursor-fix) for new launches. It starts unchecked.
 - Other switches control the title notice, multiple clients, ground items
   while holding Alt and exchange alerts. See [launch options](loader.md)
   for their effects. Only the options supported by the daemon are sent.

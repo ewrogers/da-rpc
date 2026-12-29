@@ -346,6 +346,7 @@ Available launch options are:
     allow_multiple: false,
     show_items_with_alt: false,
     skip_exchange_alerts: false,
+    fix_cursor: false,
     skip_intro: false,
     skip_notice: false,
     server: null,
@@ -360,6 +361,7 @@ completed or cancelled player exchange with the same text in the floating
 game-message bar without changing the exchange itself.
 `show_items_with_alt` applies the launch-only ground-item patch and
 reveals up to 255 items while either Alt key is held.
+`fix_cursor` enables the experimental [cursor fix](loader.md#testing-the-cursor-fix) for this launch only.
 The API does not accept arbitrary game arguments or request-selected loader and
 DLL paths.
 

@@ -38,7 +38,7 @@ usage:
     loader [--json] attach [--diagnostics hook-timing] <pid> <dll-path>
     loader [--json] detach <pid> <dll-path>
     loader [--json] launch [--allow-multiple] [--diagnostics hook-timing] [--server <host[:port]>] \
-        [--show-items-with-alt] [--skip-intro] [--skip-notice] [--skip-exchange-alerts] \
+        [--show-items-with-alt] [--fix-cursor] [--skip-intro] [--skip-notice] [--skip-exchange-alerts] \
         <executable-path> <dll-path> [-- <argument>...]";
 
 #[derive(Debug, Eq, PartialEq)]
@@ -218,6 +218,7 @@ fn parse_launch(mut arguments: impl Iterator<Item = OsString>) -> Result<Command
                 server = Some(ServerEndpoint::parse(&value)?);
                 patches.command_line_endpoint = true;
             }
+            Some("--fix-cursor") => patches.fix_cursor = true,
             Some("--skip-intro") => patches.skip_intro = true,
             Some("--skip-notice") => patches.skip_notice = true,
             Some("--skip-exchange-alerts") => patches.skip_exchange_alerts = true,
@@ -544,6 +545,7 @@ mod tests {
                 "launch",
                 "--allow-multiple",
                 "--show-items-with-alt",
+                "--fix-cursor",
                 "--skip-intro",
                 "--skip-notice",
                 "--skip-exchange-alerts",
@@ -560,6 +562,7 @@ mod tests {
                     command_line_endpoint: false,
                     show_items_with_alt: true,
                     skip_exchange_alerts: true,
+                    fix_cursor: true,
                     skip_intro: true,
                     skip_notice: true,
                 },

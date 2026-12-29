@@ -1,8 +1,8 @@
 #[cfg(any(windows, test))]
 use darpc_game_client::{
     ALLOW_MULTIPLE_PATCHES, COMMAND_LINE_ENDPOINT_PATCHES, DEFAULT_RUNTIME_PATCHES,
-    DISABLE_ENDPOINT_FALLBACK_PATCHES, LaunchPatch, SKIP_EXCHANGE_ALERTS_PATCHES,
-    SKIP_INTRO_PATCHES, SKIP_NOTICE_PATCHES,
+    DISABLE_ENDPOINT_FALLBACK_PATCHES, FIX_CURSOR_PATCHES, LaunchPatch,
+    SKIP_EXCHANGE_ALERTS_PATCHES, SKIP_INTRO_PATCHES, SKIP_NOTICE_PATCHES,
 };
 #[cfg(windows)]
 use darpc_game_client::{
@@ -16,6 +16,7 @@ pub(crate) struct LaunchPatches {
     pub(crate) command_line_endpoint: bool,
     pub(crate) show_items_with_alt: bool,
     pub(crate) skip_exchange_alerts: bool,
+    pub(crate) fix_cursor: bool,
     pub(crate) skip_intro: bool,
     pub(crate) skip_notice: bool,
 }
@@ -27,6 +28,7 @@ impl LaunchPatches {
             && !self.command_line_endpoint
             && !self.show_items_with_alt
             && !self.skip_exchange_alerts
+            && !self.fix_cursor
             && !self.skip_intro
             && !self.skip_notice
     }
@@ -47,6 +49,9 @@ impl LaunchPatches {
         }
         if self.skip_exchange_alerts {
             selected.extend(SKIP_EXCHANGE_ALERTS_PATCHES);
+        }
+        if self.fix_cursor {
+            selected.extend(FIX_CURSOR_PATCHES);
         }
         if self.skip_intro {
             selected.extend(SKIP_INTRO_PATCHES);
@@ -117,6 +122,13 @@ mod platform {
     ) -> Result<()> {
         if selection.is_empty() && !apply_default_patches {
             return Ok(());
+        }
+
+        if selection.fix_cursor && !apply_default_patches {
+            return Err(LoaderError::new(
+                ErrorKind::UnsupportedClient,
+                "cursor fix requires the verified 7.41 executable",
+            ));
         }
 
         let image_base = main_image_base(process)?;
@@ -1133,6 +1145,22 @@ mod tests {
     use super::LaunchPatches;
 
     #[test]
+    fn cursor_replaces_the_whole_draw_sequence_only_when_selected() {
+        let options = LaunchPatches {
+            fix_cursor: true,
+            ..Default::default()
+        };
+        assert!(!options.is_empty());
+        let cursor = darpc_game_client::FIX_CURSOR_PATCHES
+            .iter()
+            .collect::<Vec<_>>();
+        assert_eq!(options.selected(false), cursor);
+        let defaults = LaunchPatches::default().selected(true);
+        assert!(cursor.iter().all(|p| !defaults.contains(p)));
+        assert_eq!(&options.selected(true)[defaults.len()..], cursor);
+    }
+
+    #[test]
     fn selects_independent_and_combined_patch_groups() {
         assert!(LaunchPatches::default().selected(false).is_empty());
         assert!(LaunchPatches::default().is_empty());
@@ -1193,6 +1221,7 @@ mod tests {
                 allow_multiple: true,
                 command_line_endpoint: true,
                 show_items_with_alt: true,
+                fix_cursor: false,
                 skip_exchange_alerts: true,
                 skip_intro: true,
                 skip_notice: true,
@@ -1206,6 +1235,7 @@ mod tests {
                 allow_multiple: true,
                 command_line_endpoint: true,
                 show_items_with_alt: true,
+                fix_cursor: false,
                 skip_exchange_alerts: true,
                 skip_intro: true,
                 skip_notice: true,

@@ -16,6 +16,8 @@ pub struct Launch {
     pub client_path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fix_cursor: bool,
     pub skip_intro: bool,
     pub skip_notice: bool,
     pub allow_multiple: bool,
@@ -28,6 +30,7 @@ impl Default for Launch {
         Self {
             client_path: r"C:\Dark Ages\Darkages.exe".into(),
             server: None,
+            fix_cursor: false,
             skip_intro: true,
             skip_notice: false,
             allow_multiple: false,
@@ -83,10 +86,12 @@ mod tests {
         settings.maps = r"D:\Dark Ages\Maps".into();
         settings.launch.server = Some("localhost:2610".into());
         settings.save(&file).unwrap();
+        settings.launch.fix_cursor = true;
         settings.launch.skip_intro = false;
         settings.save(&file).unwrap();
         assert_eq!(Settings::load(&file).unwrap(), settings);
         let request = serde_json::to_value(settings.launch).unwrap();
+        assert_eq!(request["fix_cursor"], true);
         assert!(request.get("maps").is_none());
         assert_eq!(request["server"], "localhost:2610");
         fs::write(&file, "{").unwrap();

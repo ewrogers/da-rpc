@@ -132,6 +132,28 @@ instance, confirms the other client stays connected, and verifies occupied-port
 failure. Incompatible negotiation is exercised by the native Windows
 controller-session test.
 
+## Verify the cursor patch
+
+The offline test requires a private matching client, LLVM tools
+(`llvm-mc` and `llvm-objcopy`) on PATH, and Python with `pefile` and
+`unicorn==2.1.4`. From the project root, run
+`python tools/cursor/verify.py /path/to/Darkages.exe`. It compares the
+eight original sites and the assembled compositor with the Rust definitions.
+It emulates the mouse, clipping and canvas blit paths with synthetic surfaces.
+Driver operations and final presentation are simulated.
+
+To isolate drawing from RPC initialization, use a local 32-bit Windows
+release test binary with the following manual test. It checks the client
+fingerprint and applies the normal startup fixes, multiple-client support,
+intro and notice skipping and the cursor fix. It leaves the game open for
+[visual checks](loader.md#testing-the-cursor-fix) without loading the RPC DLL.
+
+```powershell
+$env:DARPC_CURSOR_TEST_CLIENT = 'C:\Dark Ages\Darkages.exe'
+cargo test -p loader --release --target i686-pc-windows-msvc -- `
+    --ignored --exact launch::platform::tests::cursor_at_title_screen
+```
+
 ## Releases
 
 Push a `vMAJOR.MINOR.PATCH` tag, such as `v1.0.0`, to create a Windows release.

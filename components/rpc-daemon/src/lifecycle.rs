@@ -18,6 +18,7 @@ pub(crate) struct LaunchOptions {
     pub(crate) allow_multiple: bool,
     pub(crate) show_items_with_alt: bool,
     pub(crate) skip_exchange_alerts: bool,
+    pub(crate) fix_cursor: bool,
     pub(crate) skip_intro: bool,
     pub(crate) skip_notice: bool,
     pub(crate) server: Option<ServerEndpoint>,
@@ -114,6 +115,9 @@ impl LoaderControl {
         if let Some(server) = options.server.as_ref() {
             arguments.push(OsString::from("--server"));
             arguments.push(OsString::from(format!("{}:{}", server.host, server.port)));
+        }
+        if options.fix_cursor {
+            arguments.push(OsString::from("--fix-cursor"));
         }
         if options.skip_intro {
             arguments.push(OsString::from("--skip-intro"));
@@ -252,6 +256,7 @@ mod tests {
             allow_multiple: true,
             show_items_with_alt: true,
             skip_exchange_alerts: true,
+            fix_cursor: true,
             skip_intro: true,
             skip_notice: true,
             server: Some(ServerEndpoint {
@@ -268,6 +273,7 @@ mod tests {
                 "--show-items-with-alt",
                 "--server",
                 "127.0.0.1:2610",
+                "--fix-cursor",
                 "--skip-intro",
                 "--skip-notice",
                 "--skip-exchange-alerts",

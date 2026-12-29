@@ -374,6 +374,33 @@ mod tests {
         System::Threading::{CreateEventW, GetExitCodeProcess, WaitForSingleObject},
     };
 
+    /// Isolate presentation from the RPC lifecycle. The user owns the game
+    /// after startup and can exercise the title screen without signing in.
+    #[test]
+    #[ignore = "manual 7.41 cursor test, launches and leaves a real client open"]
+    fn cursor_at_title_screen() {
+        let path = std::env::var_os("DARPC_CURSOR_TEST_CLIENT")
+            .expect("set DARPC_CURSOR_TEST_CLIENT to the supported Darkages.exe");
+        let client = darpc_game_client::ClientExecutable::validate(path).unwrap();
+        let (exe, directory) = super::validate_executable(client.path()).unwrap();
+        let mut child = SuspendedChild::create(&exe, &directory, &[]).unwrap();
+        let options = super::LaunchPatches {
+            allow_multiple: true,
+            fix_cursor: true,
+            skip_intro: true,
+            skip_notice: true,
+            ..Default::default()
+        };
+        super::patch::apply(child.process(), options, true).unwrap();
+        child.resume().unwrap();
+        child.finish_startup();
+        println!("Cursor test client PID {}", child.pid());
+        assert!(
+            !wait_for_process(child.process().handle(), 6_000, child.pid()).unwrap(),
+            "game exited during startup"
+        );
+    }
+
     #[test]
     fn process_creation_does_not_inherit_handles() {
         let security_attributes = SECURITY_ATTRIBUTES {

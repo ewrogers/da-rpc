@@ -417,7 +417,8 @@ impl ChantText {
 
     #[must_use]
     pub fn deposit(item_name: &str) -> Option<Self> {
-        Self::from_parts(b"i will deposit ", item_name)
+        // The banker recognizes this phrase only with a capital I.
+        Self::from_parts(b"I will deposit ", item_name)
     }
 
     #[must_use]
@@ -427,7 +428,13 @@ impl ChantText {
 
     #[must_use]
     pub fn repair(item_name: &str) -> Option<Self> {
-        Self::from_parts(b"repair my ", item_name)
+        // Only the explicit repair_all command may produce the bulk phrase.
+        if item_name.trim_ascii().eq_ignore_ascii_case("all")
+            || item_name.bytes().any(|byte| byte.is_ascii_control())
+        {
+            return None;
+        }
+        Self::from_parts(b"repair ", item_name)
     }
 
     #[must_use]
@@ -1555,14 +1562,25 @@ mod tests {
         let cases = [
             (ChantText::sell(item), "buy my Dark-Belt  (Fine)"),
             (ChantText::sell_all(item), "buy my all Dark-Belt  (Fine)"),
-            (ChantText::deposit(item), "i will deposit Dark-Belt  (Fine)"),
+            (ChantText::deposit(item), "I will deposit Dark-Belt  (Fine)"),
             (ChantText::withdraw(item), "give my Dark-Belt  (Fine) back"),
-            (ChantText::repair(item), "repair my Dark-Belt  (Fine)"),
+            (ChantText::repair(item), "repair Dark-Belt  (Fine)"),
             (Some(ChantText::repair_all()), "repair all"),
         ];
         for (actual, expected) in cases {
             assert_eq!(actual.unwrap().as_bytes(), expected.as_bytes());
         }
+    }
+
+    #[test]
+    fn single_repair_cannot_request_all_items() {
+        for name in ["all", "ALL", "  All  ", "all\0"] {
+            assert!(ChantText::repair(name).is_none(), "{name:?}");
+        }
+        assert_eq!(
+            ChantText::repair("Alloy Ring").unwrap().as_bytes(),
+            b"repair Alloy Ring"
+        );
     }
 
     #[test]

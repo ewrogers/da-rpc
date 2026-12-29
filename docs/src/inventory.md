@@ -150,10 +150,15 @@ channel:
 | --- | --- | --- |
 | `/items/sell` | `{"name":"Dark Belt"}` | `buy my Dark Belt` |
 | `/items/sell-all` | `{"name":"Dark Belt"}` | `buy my all Dark Belt` |
-| `/items/deposit` | `{"name":"Dark Belt"}` | `i will deposit Dark Belt` |
+| `/items/deposit` | `{"name":"Dark Belt"}` | `I will deposit Dark Belt` |
 | `/items/withdraw` | `{"name":"Dark Belt"}` | `give my Dark Belt back` |
-| `/items/repair` | `{"name":"Dark Belt"}` | `repair my Dark Belt` |
+| `/items/repair` | `{"name":"Dark Belt"}` | `repair Dark Belt` |
 | `/items/repair-all` | No body | `repair all` |
+
+The deposit phrase starts with a capital `I`. A banker can ignore a lowercase
+`i` even when the client reports that the command executed. Single repairs use
+`repair` followed directly by the item name. The repair route rejects control
+characters and the reserved name `all` to keep bulk repairs explicit.
 
 Item names are case-sensitive and must be supplied verbatim. daRPC does not
 look them up in the current inventory or normalize their capitalization,

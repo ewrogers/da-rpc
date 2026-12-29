@@ -78,6 +78,11 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
     let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+    assert_eq!(find("capture_frame")["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        find("capture_frame")["inputSchema"]["required"],
+        json!(["client"])
+    );
     assert_eq!(find("get_character")["annotations"]["readOnlyHint"], true);
     assert_eq!(find("walk_to")["annotations"]["readOnlyHint"], false);
     assert_eq!(
@@ -88,6 +93,26 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         call(&app, "list_clients", json!({})).await["structuredContent"]["clients"],
         json!([])
     );
+}
+
+#[tokio::test]
+async fn capture_only_accepts_tracked_client_selectors() {
+    let app = enabled(empty_state());
+    let result = call(&app, "capture_frame", json!({"client":"42"})).await;
+    assert_eq!(result["isError"], true);
+    assert_eq!(
+        result["structuredContent"]["error"]["code"],
+        "client_not_found"
+    );
+    let reply = rpc(
+        &app,
+        "tools/call",
+        json!({
+            "name": "capture_frame", "arguments": {"client":"42", "hwnd":1}
+        }),
+    )
+    .await;
+    assert!(reply["error"].is_object() || reply["result"]["isError"] == true);
 }
 
 #[tokio::test]

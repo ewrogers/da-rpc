@@ -49,6 +49,7 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | --- | --- |
 | `list_clients` | Tracked clients, identity and connection state |
 | `attach_client`, `detach_client` | Load or unload the configured DLL |
+| [`capture_frame`](#capture-a-frame) | Game client area as a 640 by 480 PNG, including any software cursor |
 | `get_character` | [Status](status.md), map, position and route |
 | `get_inventory`, `get_equipment` | [Inventory](inventory.md) or [equipment](equipment.md) |
 | `get_skills`, `get_spells`, `get_active_effects` | [Skills](skills.md), [spells](spells.md) or [effects](effects.md) |
@@ -65,6 +66,41 @@ and timed-out commands set `isError` and retain their command status. A lost
 response does not tell you whether the command ran. Check state before
 submitting another action.
 
+## Capture a frame
+
+Call `capture_frame` with a tracked PID, for example `{"client":"42"}`.
+A unique connected character name also works. The PID works at the title
+screen, before loading the DLL. Capture does not require a renderer patch.
+
+The result contains one MCP image block with MIME type `image/png`.
+`structuredContent` contains `pid`, `width` and `height`. The image includes
+the game UI and can reveal login details, player names and chat to the MCP
+caller. Only request frames you intend to share. The daemon keeps no image
+history and writes no screenshot files.
+
+The daemon uses Windows Graphics Capture on the selected window. It crops
+the title bar and borders. At 1280 by 960 it takes the upper left pixel of
+each 2 by 2 block to recover the logical 640 by 480 grid. This is the
+presented image, so Windows clipping and color conversion can affect the
+pixels. The game draws its pointer into the image. Windows may briefly
+outline the captured window. The system pointer is excluded.
+
+Each request runs on a worker that waits for one frame, reads the texture
+and encodes the PNG. No game code runs on behalf of the request. The client
+does not have to repaint on demand. Idle clients incur no capture work.
+
+- `capture_busy` means the PID already has a capture in progress or two
+  workers are busy. Wait before retrying.
+- `capture_timeout` means the three-second request deadline expired. A
+  worker still inside the driver keeps its slot until it exits.
+- `capture_unavailable` covers hidden or minimized windows, unsupported
+  sizes, blank frames, and missing or blocked Windows capture support.
+  Use a visible 1x or 2x window on a Windows system with Graphics Capture,
+  system cursor exclusion and a hardware Direct3D 11 device. There is no
+  desktop fallback.
+- If the selected client changes, the daemon discards the frame. Refresh
+  `list_clients` before retrying.
+
 ## Windows smoke test
 
 Run the [controlled tests](development.md) with the game closed first. Then
@@ -75,3 +111,18 @@ Disconnect the MCP host, reconnect, and confirm the same instance is still
 connected. In a safe location, try one turn and verify the direction. Check
 that detaching leaves the game responsive. Keep observations and private
 character data out of logs and test fixtures.
+
+On an interactive Windows desktop, run the synthetic capture test before
+using a live game. It opens white test windows and checks three captures on
+separate worker threads, including both output sizes.
+
+```powershell
+cargo test -p rpc-daemon consecutive_windows_frames_survive_worker_exit -- --ignored
+```
+
+For live capture testing, use a non-sensitive title screen. Call `capture_frame`
+repeatedly by PID, then move the pointer and check that the next image
+changes. Check a 640 by 480 PNG at both output scales, with no title bar or
+neighboring windows. Minimize the window and confirm an error, restore it
+and request another frame. Verify that `list_clients` remains responsive
+during a capture.

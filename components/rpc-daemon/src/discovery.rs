@@ -17,17 +17,23 @@ const MAX_CLASS_NAME: usize = 256;
 const MAX_EXECUTABLE_PATH: usize = 32_768;
 
 pub(crate) fn client_pids() -> io::Result<BTreeSet<u32>> {
-    let mut pids = BTreeSet::new();
-    let context = &raw mut pids;
+    Ok(client_windows()?.into_iter().map(|(pid, _)| pid).collect())
+}
 
-    // SAFETY: context points to a live BTreeSet for the duration of the
+/// Enumerate the exact game window class. A handle is only a candidate and
+/// must be revalidated at capture time.
+pub(crate) fn client_windows() -> io::Result<Vec<(u32, HWND)>> {
+    let mut windows = Vec::new();
+    let context = &raw mut windows;
+
+    // SAFETY: context points to a live Vec for the duration of the
     // synchronous enumeration. enum_window restores that exact pointer and
     // never retains it.
     let result = unsafe { EnumWindows(Some(enum_window), context as LPARAM) };
     if result == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(pids)
+    Ok(windows)
 }
 
 pub(crate) fn client_maps_directory(pid: u32) -> io::Result<PathBuf> {
@@ -75,9 +81,9 @@ unsafe extern "system" fn enum_window(window: HWND, context: LPARAM) -> BOOL {
     // callback. A zero PID is ignored below.
     unsafe { GetWindowThreadProcessId(window, &raw mut pid) };
     if pid != 0 {
-        // SAFETY: context was created from a unique mutable BTreeSet reference
-        // in client_pids and EnumWindows invokes callbacks synchronously.
-        unsafe { &mut *(context as *mut BTreeSet<u32>) }.insert(pid);
+        // SAFETY: context was created from a unique mutable Vec reference
+        // in client_windows and EnumWindows invokes callbacks synchronously.
+        unsafe { &mut *(context as *mut Vec<(u32, HWND)>) }.push((pid, window));
     }
     1
 }

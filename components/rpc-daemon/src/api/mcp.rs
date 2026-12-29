@@ -1,5 +1,7 @@
 //! Stateless MCP adapter for the daemon's existing observations and commands.
 
+mod capture;
+
 use super::{
     ApiError, ApiState, ClientList, DialogSnapshot, Effects, Equipment, GameStatus, Inventory,
     Skillbook, Spellbook, WorldObjects, lifecycle, observation,
@@ -28,10 +30,12 @@ pub(super) fn service(state: ApiState) -> StreamableHttpService<Server, LocalSes
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_max_request_body_bytes(MAX_MCP_BODY);
+    let captures = capture::Captures::default();
     StreamableHttpService::new(
         move || {
             Ok(Server {
                 state: state.clone(),
+                captures: captures.clone(),
             })
         },
         Default::default(),
@@ -42,6 +46,7 @@ pub(super) fn service(state: ApiState) -> StreamableHttpService<Server, LocalSes
 #[derive(Clone)]
 pub(super) struct Server {
     state: ApiState,
+    captures: capture::Captures,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -127,6 +132,16 @@ impl Server {
     #[tool(annotations(read_only_hint = false))]
     async fn detach_client(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
         result(lifecycle::unload_client(&self.state, &arg.client).await)
+    }
+
+    /// Capture the selected game window as a 640x480 PNG. May include chat or login data.
+    /// Use a tracked PID before connecting. The window must be visible and not minimized.
+    #[tool(annotations(read_only_hint = true))]
+    async fn capture_frame(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
+        match self.captures.capture(&self.state, &arg.client).await {
+            Ok(frame) => Ok(frame),
+            Err(error) => output(error.body, true),
+        }
     }
 
     /// Read character stats, map, position, lifecycle and movement.

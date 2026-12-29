@@ -9,6 +9,7 @@ use serde_json::json;
 
 mod abilities;
 mod dialogs;
+mod exchange;
 mod feedback;
 mod group;
 mod inventory;
@@ -76,9 +77,20 @@ async fn routed(
     refresh: Option<SnapshotFreshness>,
     expected: Option<CommandKind>,
 ) -> Value {
+    let refresh = refresh.map(|freshness| (freshness, snapshot.clone()));
+    routed_with_snapshot(snapshot, name, args, refresh, expected).await
+}
+
+async fn routed_with_snapshot(
+    snapshot: ModelClientSnapshot,
+    name: &str,
+    args: Value,
+    refresh: Option<(SnapshotFreshness, ModelClientSnapshot)>,
+    expected: Option<CommandKind>,
+) -> Value {
     let (sender, receiver) = mpsc::sync_channel(1);
     let (events, _events) = mpsc::channel();
-    let (_, registry) = state_and_registry_with_snapshot(snapshot.clone());
+    let (_, registry) = state_and_registry_with_snapshot(snapshot);
     let state = ApiState::new(registry.snapshot(), Arc::new(FakeLifecycle), events);
     let app = enabled(state.with_command_sender(sender));
     let worker = std::thread::spawn(move || {
@@ -88,7 +100,7 @@ async fn routed(
             assert_eq!(call.identity, RegistryClientIdentity::from_hello(hello()));
             call
         };
-        if let Some(freshness) = refresh {
+        if let Some((freshness, snapshot)) = refresh {
             let call = receive();
             assert_eq!(call.operation, ClientOperation::Snapshot(freshness));
             call.reply
@@ -158,6 +170,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_message_dialogs",
         "get_messages",
         "get_group",
+        "get_exchange",
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], true);
     }
@@ -179,6 +192,9 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "invite_to_group",
         "respond_group_invite",
         "leave_group",
+        "start_exchange",
+        "add_to_exchange",
+        "respond_exchange",
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], false);
     }
@@ -209,7 +225,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 31);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 36);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -262,6 +278,36 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(condition(name)["properties"][field]["maxLength"], 64);
     }
     assert!(condition("group_disbanded").is_object());
+    for name in [
+        "exchange_opened",
+        "exchange_offer_changed",
+        "exchange_accepted",
+        "exchange_completed",
+        "exchange_cancelled",
+    ] {
+        let fields = &condition(name)["properties"];
+        assert!(fields["exchange_id"].is_object(), "{fields}");
+        assert_eq!(fields["partner"]["maxLength"], 255);
+        assert_eq!(
+            fields.get("party").is_some(),
+            matches!(name, "exchange_offer_changed" | "exchange_accepted")
+        );
+    }
+    for name in ["start_exchange", "add_to_exchange", "respond_exchange"] {
+        assert_eq!(find(name)["annotations"]["destructiveHint"], true);
+    }
+    let offer = &find("start_exchange")["inputSchema"]["properties"]["offer"]["anyOf"];
+    assert_eq!(offer[0]["properties"]["quantity"]["default"], 1, "{offer}");
+    assert_eq!(offer[0]["properties"]["quantity"]["maximum"], 255);
+    assert_eq!(offer[1]["properties"]["gold"]["minimum"], 1);
+    let answers = &find("respond_exchange")["inputSchema"]["oneOf"];
+    let reviewed = &answers[0]["properties"]["expected"];
+    assert_eq!(
+        reviewed["properties"]["local"]["properties"]["items"]["maxItems"], 8,
+        "{answers}"
+    );
+    assert_eq!(reviewed["additionalProperties"], false);
+    assert_eq!(answers[1]["properties"]["action"]["const"], "cancel");
     for schema in [
         &find("set_group_open")["inputSchema"],
         condition("group_open"),

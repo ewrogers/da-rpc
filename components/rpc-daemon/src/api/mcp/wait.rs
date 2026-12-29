@@ -1,5 +1,6 @@
 //! Read-only, bounded waits on a single connected client.
 
+mod exchange;
 mod group;
 
 use super::{
@@ -13,6 +14,7 @@ use crate::{
         ability::{self, AbilitySelector},
         interaction::EquipmentSlotName,
     },
+    exchange::{ExchangeParty, ExchangeState},
     group::GroupMember,
     messages::{Message, MessageChannel},
     registry::{ClientIdentity, RegistrySnapshot},
@@ -101,6 +103,16 @@ enum Condition {
     GroupDisbanded {},
     /// Match a known invitation setting, including the current one. False means closed.
     GroupOpen { open: bool },
+    /// A current or newly opened player exchange.
+    ExchangeOpened(exchange::Filter),
+    /// The next item or gold update to either offer, optionally limited to one side.
+    ExchangeOfferChanged(exchange::PartyFilter),
+    /// A current acceptance or the next one-sided confirmation. Use exchange_completed for both.
+    ExchangeAccepted(exchange::PartyFilter),
+    /// The server reports that both sides have accepted and the exchange completed.
+    ExchangeCompleted(exchange::Filter),
+    /// The next server cancellation, including its final offers and message.
+    ExchangeCancelled(exchange::Filter),
     /// The map ID changes after this call starts.
     MapChanged {},
     /// The contents of the observed inventory change.
@@ -212,6 +224,27 @@ enum Outcome {
     GroupOpen {
         is_group_open: bool,
     },
+    ExchangeOpened {
+        exchange: ExchangeState,
+    },
+    ExchangeOfferChanged {
+        exchange: ExchangeState,
+        party: ExchangeParty,
+        #[serde(flatten)]
+        change: exchange::Change,
+    },
+    ExchangeAccepted {
+        exchange: ExchangeState,
+        party: ExchangeParty,
+    },
+    ExchangeCompleted {
+        exchange: ExchangeState,
+        message: String,
+    },
+    ExchangeCancelled {
+        exchange: ExchangeState,
+        message: String,
+    },
     MapChanged {
         previous_map_id: u32,
         map_id: u32,
@@ -321,6 +354,17 @@ impl Condition {
             } if name.trim().is_empty() || name.len() > darpc_game_client::GROUP_NAME_BYTES => Err(
                 invalid("Group name filters must contain 1 through 64 bytes and cannot be blank"),
             ),
+            Self::ExchangeOpened(ref filter)
+            | Self::ExchangeCompleted(ref filter)
+            | Self::ExchangeCancelled(ref filter)
+            | Self::ExchangeAccepted(exchange::PartyFilter { ref filter, .. })
+            | Self::ExchangeOfferChanged(exchange::PartyFilter { ref filter, .. })
+                if !filter.valid() =>
+            {
+                Err(invalid(
+                    "Exchange partner must be nonblank and at most 255 bytes",
+                ))
+            }
             Self::HealthBelow { threshold: 0 } | Self::ManaBelow { threshold: 0 } => {
                 Err(invalid("threshold must be positive"))
             }
@@ -408,6 +452,9 @@ impl Condition {
                 })
             }
             Self::GroupOpen { open } => group::setting(open, current.group.as_ref()?),
+            Self::ExchangeOpened(_) | Self::ExchangeAccepted(_) if previous.is_none() => {
+                exchange::initial(self, current.exchange.as_ref()?)
+            }
             Self::GroupInvitationReceived { .. } | Self::GroupMemberJoined { .. } => {
                 // After the baseline, consult ordered events even when several changes
                 // landed in the same observation.
@@ -544,6 +591,11 @@ impl Condition {
             }
             Self::InGame {} => Some(Outcome::InGame),
             Self::WalkingStopped { .. }
+            | Self::ExchangeOpened(_)
+            | Self::ExchangeOfferChanged(_)
+            | Self::ExchangeAccepted(_)
+            | Self::ExchangeCompleted(_)
+            | Self::ExchangeCancelled(_)
             | Self::GroupMemberLeft { .. }
             | Self::GroupDisbanded {}
             | Self::SpellFinished { .. }
@@ -632,6 +684,12 @@ async fn match_event(
         let (event, observed_at) = next_event(&mut events, identity, baseline).await?;
         let observation = EventObservation::new(identity.pid, identity, &event);
         let outcome = match (condition, event.update) {
+            (_, StateUpdate::Exchange(update)) => {
+                let Some(outcome) = exchange::event(condition, update) else {
+                    continue;
+                };
+                outcome
+            }
             (_, StateUpdate::Group(update)) => {
                 let Some(outcome) = group::event(condition, update, character_name) else {
                     continue;
@@ -777,6 +835,11 @@ pub(super) async fn run(
     let events = matches!(
         args.condition,
         Condition::WalkingStopped { .. }
+            | Condition::ExchangeOpened(_)
+            | Condition::ExchangeOfferChanged(_)
+            | Condition::ExchangeAccepted(_)
+            | Condition::ExchangeCompleted(_)
+            | Condition::ExchangeCancelled(_)
             | Condition::GroupInvitationReceived { .. }
             | Condition::GroupMemberJoined { .. }
             | Condition::GroupMemberLeft { .. }

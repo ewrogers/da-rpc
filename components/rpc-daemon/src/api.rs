@@ -145,6 +145,7 @@ pub(crate) struct ApiState {
     resyncs: Arc<Mutex<ResyncTrackers>>,
     resync_request_locks: ClientLocks,
     group_request_locks: ClientLocks,
+    exchange_request_locks: ClientLocks,
     maps_directory: Arc<RwLock<Option<PathBuf>>>,
     internal_message_sequence: Arc<AtomicU32>,
     stat_spends: Arc<Mutex<HashMap<u32, Instant>>>,
@@ -176,6 +177,7 @@ impl ApiState {
             resyncs: Arc::new(Mutex::new(ResyncTrackers::default())),
             resync_request_locks: ClientLocks::default(),
             group_request_locks: ClientLocks::default(),
+            exchange_request_locks: ClientLocks::default(),
             maps_directory: Arc::new(RwLock::new(None)),
             internal_message_sequence: Arc::new(AtomicU32::new(0)),
             stat_spends: Arc::new(Mutex::new(HashMap::new())),
@@ -421,6 +423,23 @@ impl ApiState {
                     StatusCode::CONFLICT,
                     "group_busy",
                     "Another group change is in progress for this client",
+                    Some(identity.pid),
+                )
+            })
+    }
+
+    pub(crate) fn begin_exchange_change(
+        &self,
+        identity: RegistryClientIdentity,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, ApiError> {
+        self.exchange_request_locks
+            .for_client(identity)
+            .try_lock_owned()
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::CONFLICT,
+                    "exchange_busy",
+                    "Another exchange action is in progress for this client",
                     Some(identity.pid),
                 )
             })

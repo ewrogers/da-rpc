@@ -1,6 +1,7 @@
 use crate::{state::ObservationMetadata, stream::EventObservation};
 use darpc_model as model;
-use serde::Serialize;
+use rmcp::schemars;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -19,32 +20,45 @@ impl ExchangeSnapshot {
     }
 }
 
-#[derive(Clone, Debug, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
 pub(crate) struct ExchangeState {
     id: u32,
+    #[schemars(length(min = 1, max = darpc_protocol::MAX_EXCHANGE_NAME_LEN))]
     partner: String,
     local: ExchangeOffer,
     other: ExchangeOffer,
 }
 
-#[derive(Clone, Debug, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
 pub(crate) struct ExchangeOffer {
+    #[schemars(length(max = darpc_protocol::MAX_EXCHANGE_ITEMS))]
     items: Vec<ExchangeItem>,
     gold: u32,
     accepted: bool,
 }
 
-#[derive(Clone, Debug, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
 pub(crate) struct ExchangeItem {
+    #[schemars(range(max = 7))]
     index: u8,
     sprite: u16,
     dye_color: u8,
+    #[schemars(range(min = 1))]
     quantity: u8,
     name: String,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub(crate) enum ExchangeParty {
     Local,
     Other,

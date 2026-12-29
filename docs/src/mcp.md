@@ -61,6 +61,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`get_group`](#manage-a-group) | Current roster, leader markers, settings and pending invitations |
 | [`set_group_open`](#allow-or-refuse-invitations) | Allow or refuse group invitations while solo |
 | [`invite_to_group`, `respond_group_invite`, `leave_group`](#manage-a-group) | Invite one player, answer a pending invitation or leave a group |
+| [`get_exchange`](#trade-with-a-player) | Read the partner, both offers and acceptance flags |
+| [`start_exchange`, `add_to_exchange`, `respond_exchange`](#trade-with-a-player) | Offer an item or gold to another player, accept a reviewed exchange or cancel |
 | [`look_at`](#inspect-a-tile) | Server description of the tile ahead or at specific coordinates |
 | [`get_nearby_objects`](#read-nearby-objects) | Visible players, monsters, mundanes and items, with optional filters and profile detail |
 | [`interact`, `get_dialog`, `respond_dialog`](#talk-to-an-npc) | Start a conversation, read the current NPC page, and answer it |
@@ -214,6 +216,64 @@ the group may be disbanded before supplying `"confirm_disband":true`.
 Confirmation never bypasses the membership check. A changed character
 or roster during the check returns `group_changed`. Read `get_group`
 again before considering another action.
+
+## Trade with a player
+
+Use `get_nearby_objects` to choose another visible player. Pass a positive
+numeric object ID or a unique player name, ignoring ASCII case. The target
+must have a known name. Each `offer` is either gold or one inventory item.
+Choose a one-based `slot` for a specific stack. A `name` selects the first
+matching inventory entry, ignoring ASCII case. Quantity defaults to 1 and
+must fit the stack and the range 1 through 255.
+
+| Tool | Example arguments |
+| --- | --- |
+| `start_exchange` | `{"client":"42","target":"Eidolon","offer":{"slot":4,"quantity":2}}` |
+| `wait_for` | `{"client":"42","condition":"exchange_opened","partner":"Eidolon"}` |
+| `get_exchange` | `{"client":"42"}` |
+| `add_to_exchange` | `{"client":"42","exchange_id":17,"partner":"Eidolon","offer":{"gold":5}}` |
+| `respond_exchange` | `{"client":"42","action":"cancel","exchange_id":17,"partner":"Eidolon"}` |
+
+Use the actual `exchange.id` and `exchange.partner` from `get_exchange`
+when adding or cancelling. A closed exchange returns `exchange: null`.
+Wait for the first offer to appear before adding another. Each side has
+eight item rows and can offer gold once, up to its current balance.
+Either player's acceptance freezes both offers. To remove an item or
+change an offered amount, cancel and start again.
+
+### Accept a reviewed exchange
+
+Read `get_exchange` again and confirm both offers with the user. Copy its
+entire `exchange` object into `expected`. For example, this player offers
+five gold for two Wine after the other player has accepted.
+
+```json
+{
+  "client": "42",
+  "action": "accept",
+  "expected": {
+    "id": 18,
+    "partner": "Eidolon",
+    "local": { "items": [], "gold": 5, "accepted": false },
+    "other": {
+      "items": [
+        { "index": 0, "sprite": 123, "dye_color": 4, "quantity": 2, "name": "Wine" }
+      ],
+      "gold": 0,
+      "accepted": true
+    }
+  }
+}
+```
+
+The daemon compares the ID, partner, every item field, gold and both
+acceptance flags with the retained state and a fresh client read. A
+change requires a new review. As in the [exchange resource](exchanges.md),
+an item with no observed stack count displays a quantity of 1. The game
+can still change between the check and execution. The server decides
+the outcome. Start `exchange_completed` and `exchange_cancelled` waits
+before accepting if either outcome could arrive immediately. An
+`accepted` command status only means the command is pending.
 
 ## Move and face an object
 
@@ -447,6 +507,11 @@ already have advanced.
 | `group_member_joined` | With `name`, matches a member already present or joining. Omit it for the next join. Includes the first nonempty roster, preferring another player when unfiltered. Returns `member` with `name` and `is_leader`. |
 | `group_member_left` | The next departure from a continuing group, optionally filtered by `name`. Returns the departing `member`. |
 | `group_disbanded` | The next transition from grouped to solo for this character, including leaving. Being solo at the start does not match. |
+| `exchange_opened` | The current open exchange or the next opening. |
+| `exchange_offer_changed` | The next item or gold update. Returns `party` and either `item` or `gold`. |
+| `exchange_accepted` | A side has accepted in the open exchange, or the next one-sided acceptance arrives. Returns `party`. The second acceptance produces `exchange_completed`. |
+| `exchange_completed` | The next completed exchange with both sides accepted. Includes the server `message`. |
+| `exchange_cancelled` | The next cancelled exchange. Includes the server `message`. |
 | `map_changed` | A known starting map ID changes. Returns `previous_map_id` and `map_id`. |
 | `inventory_changed` | The contents of two successive available inventory observations differ. Each batched update is compared as a whole. |
 | `item_quantity` | Supply `quantity` and either `name` or `slot` as for `use_item`. Matches the exact total across all matching stacks by name, or the quantity in one slot. Returns `quantity`. Zero matches absence or an empty slot. |
@@ -465,6 +530,14 @@ already have advanced.
 | `mana_above`, `mana_below` | Mana is strictly above or below `threshold` in mana points. Returns `mana`. |
 | `mana_full` | Mana has reached or exceeded a positive maximum. Returns `mana` and `max_mana`. |
 | `in_game` | Client lifecycle is `in_game`. A connected PID can wait for its first observation. |
+
+All five exchange waits return `exchange` and accept optional `exchange_id`
+and `partner` filters. Partner names match in full ignoring ASCII case and
+must be nonblank and at most 255 bytes. For offer changes and acceptance,
+specify `"party":"local"` or `"party":"other"` to select one side.
+Start change and terminal waits before acting. They use ordered events
+and preserve the offers even after the window closes. A closed window
+alone cannot distinguish cancellation from completion.
 
 Group filters match the entire name ignoring ASCII case. Use a nonblank
 name up to 64 bytes. Start a departure, disband or unfiltered join wait
@@ -487,8 +560,8 @@ check the latest position with `get_character`.
 There is no replay. Use a PID before login. Each wait stays with the selected
 process and DLL instance, even when selected by name.
 
-The daemon listens asynchronously for committed observations and group, movement,
-message and spell events. Only `equipment_changed` requests periodic snapshots
+The daemon listens asynchronously for committed observations and exchange,
+group, movement, message and spell events. Only `equipment_changed` requests periodic snapshots
 because gear has no incremental updates. Pending equipment waits share at most one
 refresh request per client instance every 500 milliseconds. A very brief
 change between snapshots can go unseen. No wait sends a game action.

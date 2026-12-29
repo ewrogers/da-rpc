@@ -4,6 +4,13 @@ daRPC can open and complete the game's normal player exchange without replacing
 the exchange window. The server still owns the offer and decides when it is
 complete or cancelled.
 
+MCP clients can [trade with a player](mcp.md#trade-with-a-player) and
+wait for offer changes, acceptance, completion or cancellation.
+
+The daemon handles one MCP exchange action or REST `/exchange` action at
+a time per client. An overlapping request returns `exchange_busy`. Read
+the current offers before deciding whether to submit it again.
+
 ## Start an exchange
 
 Use the existing give routes with a visible player name or object ID:

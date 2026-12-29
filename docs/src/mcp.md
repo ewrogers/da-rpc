@@ -54,6 +54,7 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`wait_for`](#wait-for-a-condition) | Wait for a condition with an optional deadline in milliseconds |
 | `get_character` | [Status](status.md), map, position and route |
 | `get_inventory`, `get_equipment` | [Inventory](inventory.md) or [equipment](equipment.md) |
+| [`use_item`, `unequip`, `pickup_item`](#use-and-pick-up-items) | Use or equip an inventory item, remove gear, or pick up an item at a tile |
 | `get_skills`, `get_spells`, `get_active_effects` | [Skills](skills.md), [spells](spells.md) or [effects](effects.md) |
 | [`get_nearby_objects`](#read-nearby-objects) | Visible players, monsters, mundanes and items, with optional filters and profile detail |
 | [`interact`, `get_dialog`, `respond_dialog`](#talk-to-an-npc) | Start a conversation, read the current NPC page, and answer it |
@@ -129,6 +130,43 @@ Separate reads can span revisions. Compare `observation.revision` and
 `observation.event_sequence` within the same client instance before
 combining their results.
 
+## Use and pick up items
+
+Read `get_inventory` before using an item. Pass either its one-based `slot`
+from 1 through 59 or its exact `name`. Name matching ignores ASCII case and
+selects the first matching stack. Use a slot to distinguish duplicates.
+`use_item` can consume the item or equip it.
+
+| Tool | Example arguments |
+| --- | --- |
+| `use_item` | `{"client":"42","name":"Rum"}` |
+| `use_item` | `{"client":"42","slot":5}` |
+| `unequip` | `{"client":"42","slot":"left_ring"}` |
+| `pickup_item` | `{"client":"42","x":11,"y":22}` |
+
+Use the [slot name](equipment.md#reading-equipment) from `get_equipment` to
+remove gear. This read requests a complete client snapshot and can reuse one
+up to 250 milliseconds old. To check a change, read the gear first, start
+`wait_for` with `equipment_changed` and that slot, then issue the action in
+another request. Read the slot again to verify the result.
+
+Find a ground item with `get_nearby_objects` and `"types":["item"]`. Use its
+zero-based tile on the current map. The server chooses which item to pick up
+when several share a tile. A successful local command can still leave your
+inventory unchanged.
+
+To verify a trade, record the item count and `character.gold` before
+answering the NPC. For example, if you sold your last Rum and started with
+500 gold, these separate `wait_for` calls can match even after the sale.
+
+| Check | Example arguments |
+| --- | --- |
+| No Rum remains | `{"client":"42","condition":"item_quantity","name":"Rum","quantity":0}` |
+| The balance changed | `{"client":"42","condition":"gold_changed","from":500}` |
+
+Check the signed `delta` against the expected price. Another action can also
+change your balance.
+
 ## Talk to an NPC
 
 Find a visible Mundane with `get_nearby_objects` and `types` set to
@@ -199,22 +237,39 @@ already have advanced.
 | `dialog_changed` | Supply the nonzero NPC page `revision` you answered. Matches immediately if the page already closed or a different revision is open with no response pending. Returns `dialog_revision` for the new page or `null` on close. |
 | `map_changed` | A known starting map ID changes. Returns `previous_map_id` and `map_id`. |
 | `inventory_changed` | The contents of two successive available inventory observations differ. Each batched update is compared as a whole. |
+| `item_quantity` | Supply `quantity` and either `name` or `slot` as for `use_item`. Matches the exact total across all matching stacks by name, or the quantity in one slot. Returns `quantity`. Zero matches absence or an empty slot. |
+| `gold_changed` | Returns `previous_gold`, `gold` and signed `delta`. Supply an optional pre-action balance in `from` for an immediate comparison. Otherwise waits for a balance change after the call starts. |
+| `equipment_changed` | Returns the first equipment `slot` where an item was added, removed, or changed. Supply `slot` to watch one slot. Compares name, sprite and dye color. Durability changes and outgoing requests alone do not match. |
 | `object_appeared` | With `object_id`, matches when that object is visible. Omit it to wait for any newly visible ID. Returns `object_id`. |
 | `effect_applied` | With `icon`, matches when that effect is active. Omit it to wait for a newly active icon. Returns `icon`. |
 | `spell_finished` | Next [spell cast or cancellation](events.md#spell-events), optionally restricted to a one-based spellbook `slot` from 1 through 90. Returns `slot` and `outcome` (`cast` or `cancelled`). A cast confirms local submission only. |
-| `health_below` | Health is strictly less than the positive `threshold` in hit points. Returns `health`. |
+| `health_above`, `health_below` | Health is strictly above or below `threshold` in hit points. Returns `health`. |
+| `health_full` | Health has reached or exceeded a positive maximum. Returns `health` and `max_health`. |
+| `mana_above`, `mana_below` | Mana is strictly above or below `threshold` in mana points. Returns `mana`. |
+| `mana_full` | Mana has reached or exceeded a positive maximum. Returns `mana` and `max_mana`. |
 | `in_game` | Client lifecycle is `in_game`. A connected PID can wait for its first observation. |
 
-Current-state checks can match immediately. Change conditions, unfiltered
-appearances and spell events start at the call's observation boundary.
+Health and mana thresholds use whole points. For example, `mana_above`
+with `"threshold":50` matches at 51. Above accepts zero, below requires
+a positive value, and full takes no threshold. These checks can match
+immediately, as can `item_quantity`. An unavailable inventory cannot confirm
+a count. If any stack has an unknown name, use a slot for an exact count.
+
+Change conditions without a supplied baseline, unfiltered appearances
+and spell events start at the call's observation boundary.
 Start those waits before the action when the change could happen quickly.
 There is no replay. Use a PID before login. Each wait stays with the selected
 process and DLL instance, even when selected by name.
 
 The daemon listens asynchronously for committed observations and spell
-events. It sends no game commands and adds no renderer work. The default
-`timeout_ms` is 10,000 and the allowed range is 1 through 60,000. Up to 32
-waits can run at once across the daemon. Additional waits return `wait_busy`.
+events. Only `equipment_changed` requests periodic snapshots because gear
+has no incremental updates. Pending equipment waits share at most one
+refresh request per client instance every 500 milliseconds. A very brief
+change between snapshots can go unseen. No wait sends a game action.
+
+The default `timeout_ms` is 10,000 and the allowed range is 1 through 60,000.
+Up to 32 waits can run at once across the daemon. Additional waits return
+`wait_busy`.
 
 On `wait_timeout`, the condition was not observed by the deadline.
 The underlying game action can still be running. Check the current snapshot
@@ -297,6 +352,14 @@ Disconnect the MCP host, reconnect, and confirm the same instance is still
 connected. In a safe location, try one turn and verify the direction. Check
 that detaching leaves the game responsive. Keep observations and private
 character data out of logs and test fixtures.
+
+To check inventory waits without consuming an item, read `get_inventory`
+and request the observed quantity for one slot. Compare `health_full` and
+`mana_full` with the current and maximum values in `get_character`. To test
+equipment on a character with inventory space, read `get_equipment`, start
+a slot-specific wait, and remove a piece of gear you can equip again. Verify
+that the slot clears and the item appears in inventory. Use its new inventory
+slot to equip it again and confirm the original gear is back.
 
 On an interactive Windows desktop, run the synthetic capture test before
 using a live game. It opens white test windows and checks three captures on

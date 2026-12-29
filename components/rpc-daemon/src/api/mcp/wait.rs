@@ -1,16 +1,18 @@
 //! Read-only, bounded waits on a single connected client.
 
-use super::{ApiError, Destination, Server, movement, snapshot};
+use super::{ApiError, Destination, ItemSelector, Server, inventory, movement, snapshot};
 use crate::{
     api::resolve_client,
+    commands::interaction::EquipmentSlotName,
     registry::{ClientIdentity, RegistrySnapshot},
+    state::EquipmentSlot,
     stream::{EventObservation, PublishedEvent},
 };
 use axum::http::StatusCode;
 use darpc_model::{
     AbilityUpdate, ClientLifecycle, ClientSnapshot, SequenceNumber, StateUpdate, WorldObject,
 };
-use darpc_protocol::SpellSlot;
+use darpc_protocol::{ItemSlot, SpellSlot};
 use rmcp::{
     schemars,
     service::{RequestContext, RoleServer},
@@ -20,7 +22,6 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::{sync::broadcast, time::Instant};
 
 const MAX_TIMEOUT_MS: u32 = 60_000;
-
 const fn default_timeout_ms() -> u32 {
     10_000
 }
@@ -38,7 +39,16 @@ pub(super) struct WaitFor {
     condition: Condition,
 }
 
-#[derive(Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[derive(Deserialize, schemars::JsonSchema)]
+#[schemars(extend("unevaluatedProperties" = false))]
+struct ItemQuantity {
+    /// Exact current total across matching stacks, or in one slot. Zero means absent.
+    quantity: u64,
+    #[serde(flatten)]
+    item: ItemSelector,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "condition", rename_all = "snake_case", deny_unknown_fields)]
 enum Condition {
     /// Stopped at this zero-based tile on the starting map.
@@ -59,6 +69,12 @@ enum Condition {
     MapChanged {},
     /// The contents of the observed inventory change.
     InventoryChanged {},
+    /// An exact quantity is held. Specify either an item name or a slot.
+    ItemQuantity(ItemQuantity),
+    /// Gold differs from the supplied pre-action balance or the balance at the start of the wait.
+    GoldChanged { from: Option<u32> },
+    /// A worn item changes, optionally in one equipment slot. Ignores durability wear.
+    EquipmentChanged { slot: Option<EquipmentSlotName> },
     /// A specific object is visible, or any new object if omitted.
     ObjectAppeared { object_id: Option<u32> },
     /// A specific icon is active, or any newly active icon if omitted.
@@ -73,6 +89,19 @@ enum Condition {
         #[schemars(range(min = 1))]
         threshold: u32,
     },
+    /// Current health is strictly above this absolute hit point count.
+    HealthAbove { threshold: u32 },
+    /// Current health has reached the character's positive maximum.
+    HealthFull {},
+    /// Current mana is strictly below this absolute mana point count.
+    ManaBelow {
+        #[schemars(range(min = 1))]
+        threshold: u32,
+    },
+    /// Current mana is strictly above this absolute mana point count.
+    ManaAbove { threshold: u32 },
+    /// Current mana has reached the character's positive maximum.
+    ManaFull {},
     /// The client lifecycle is in_game.
     InGame {},
 }
@@ -88,15 +117,63 @@ pub(super) struct WaitResult {
 #[derive(Serialize)]
 #[serde(tag = "condition", rename_all = "snake_case")]
 enum Outcome {
-    Arrived { map_id: u32, x: i32, y: i32 },
-    DialogOpened { dialog_revision: u32 },
-    DialogChanged { dialog_revision: Option<u32> },
-    MapChanged { previous_map_id: u32, map_id: u32 },
+    Arrived {
+        map_id: u32,
+        x: i32,
+        y: i32,
+    },
+    DialogOpened {
+        dialog_revision: u32,
+    },
+    DialogChanged {
+        dialog_revision: Option<u32>,
+    },
+    MapChanged {
+        previous_map_id: u32,
+        map_id: u32,
+    },
     InventoryChanged,
-    ObjectAppeared { object_id: u32 },
-    EffectApplied { icon: u16 },
-    SpellFinished { slot: u8, outcome: &'static str },
-    HealthBelow { health: u32 },
+    ItemQuantity {
+        quantity: u64,
+    },
+    GoldChanged {
+        previous_gold: u32,
+        gold: u32,
+        delta: i64,
+    },
+    EquipmentChanged {
+        slot: EquipmentSlot,
+    },
+    ObjectAppeared {
+        object_id: u32,
+    },
+    EffectApplied {
+        icon: u16,
+    },
+    SpellFinished {
+        slot: u8,
+        outcome: &'static str,
+    },
+    HealthBelow {
+        health: u32,
+    },
+    HealthAbove {
+        health: u32,
+    },
+    HealthFull {
+        health: u32,
+        max_health: u32,
+    },
+    ManaBelow {
+        mana: u32,
+    },
+    ManaAbove {
+        mana: u32,
+    },
+    ManaFull {
+        mana: u32,
+        max_mana: u32,
+    },
     InGame,
 }
 
@@ -105,17 +182,28 @@ fn map_id(snapshot: &ClientSnapshot) -> Option<u32> {
 }
 
 impl Condition {
-    fn validate(self, pid: u32, initial: &ClientSnapshot) -> Result<(), ApiError> {
+    fn validate(&self, pid: u32, initial: &ClientSnapshot) -> Result<(), ApiError> {
         let invalid =
             |message| ApiError::new(StatusCode::BAD_REQUEST, "invalid_wait", message, Some(pid));
-        match self {
+        match *self {
             Self::Arrived { x, y } => {
                 movement::validate_destination(pid, initial, Destination { x, y })
             }
             Self::MapChanged {} if map_id(initial).is_none() => {
                 Err(invalid("A starting map is required"))
             }
-            Self::HealthBelow { threshold: 0 } => Err(invalid("threshold must be positive")),
+            Self::HealthBelow { threshold: 0 } | Self::ManaBelow { threshold: 0 } => {
+                Err(invalid("threshold must be positive"))
+            }
+            Self::ItemQuantity(ref query) => match &query.item {
+                ItemSelector::Slot { slot } if ItemSlot::new(*slot).is_none() => {
+                    Err(invalid("Invalid inventory slot"))
+                }
+                ItemSelector::Name { name } if name.trim().is_empty() => {
+                    Err(invalid("Item name must not be blank"))
+                }
+                _ => Ok(()),
+            },
             Self::SpellFinished { slot: Some(slot) } if SpellSlot::new(slot).is_none() => {
                 Err(invalid("Invalid spellbook slot"))
             }
@@ -124,7 +212,7 @@ impl Condition {
     }
 
     fn evaluate(
-        self,
+        &self,
         starting_map: Option<u32>,
         previous: Option<&ClientSnapshot>,
         current: &ClientSnapshot,
@@ -133,8 +221,11 @@ impl Condition {
             return None;
         }
         let character = current.character.as_ref();
-        let prior = previous.and_then(|s| s.character.as_ref());
-        match self {
+        let prior = previous
+            .filter(|s| s.lifecycle == ClientLifecycle::InGame)
+            .and_then(|s| s.character.as_ref())
+            .filter(|old| character.is_some_and(|c| old.id == c.id));
+        match *self {
             Self::Arrived { x, y } => {
                 let character = character?;
                 let location = character.location.as_ref()?;
@@ -170,6 +261,27 @@ impl Condition {
                 let before = prior?.inventory.as_ref()?;
                 let after = character?.inventory.as_ref()?;
                 (before != after).then_some(Outcome::InventoryChanged)
+            }
+            Self::ItemQuantity(ref query) => {
+                let quantity = query.item.quantity(character?.inventory.as_deref()?)?;
+                (quantity == query.quantity).then_some(Outcome::ItemQuantity { quantity })
+            }
+            Self::GoldChanged { from } => {
+                let previous_gold = from.or_else(|| prior.map(|old| old.gold))?;
+                let gold = character?.gold;
+                (gold != previous_gold).then_some(Outcome::GoldChanged {
+                    previous_gold,
+                    gold,
+                    delta: i64::from(gold) - i64::from(previous_gold),
+                })
+            }
+            Self::EquipmentChanged { slot } => {
+                let slot = inventory::changed_slot(
+                    prior?.equipment.as_deref()?,
+                    character?.equipment.as_deref()?,
+                    slot.map(Into::into),
+                )?;
+                Some(Outcome::EquipmentChanged { slot })
             }
             Self::ObjectAppeared { object_id } => {
                 let objects = current.objects.as_ref()?;
@@ -208,6 +320,36 @@ impl Condition {
             Self::HealthBelow { threshold } => {
                 let health = character?.vitals.health;
                 (health < threshold).then_some(Outcome::HealthBelow { health })
+            }
+            Self::HealthAbove { threshold } => {
+                let health = character?.vitals.health;
+                (health > threshold).then_some(Outcome::HealthAbove { health })
+            }
+            Self::HealthFull {} => {
+                let vitals = &character?.vitals;
+                (vitals.max_health > 0 && vitals.health >= vitals.max_health).then_some(
+                    Outcome::HealthFull {
+                        health: vitals.health,
+                        max_health: vitals.max_health,
+                    },
+                )
+            }
+            Self::ManaBelow { threshold } => {
+                let mana = character?.vitals.mana;
+                (mana < threshold).then_some(Outcome::ManaBelow { mana })
+            }
+            Self::ManaAbove { threshold } => {
+                let mana = character?.vitals.mana;
+                (mana > threshold).then_some(Outcome::ManaAbove { mana })
+            }
+            Self::ManaFull {} => {
+                let vitals = &character?.vitals;
+                (vitals.max_mana > 0 && vitals.mana >= vitals.max_mana).then_some(
+                    Outcome::ManaFull {
+                        mana: vitals.mana,
+                        max_mana: vitals.max_mana,
+                    },
+                )
             }
             Self::InGame {} => Some(Outcome::InGame),
             Self::SpellFinished { .. } => None,
@@ -398,6 +540,7 @@ pub(super) async fn run(
         )
     };
     let deadline = start + Duration::from_millis(args.timeout_ms.into());
+    let refresh_equipment = matches!(args.condition, Condition::EquipmentChanged { .. });
     let (observation, outcome) = tokio::select! {
         biased;
         () = server.shutdown.clone().cancelled() => return Err(interrupted("Daemon is shutting down")),
@@ -406,6 +549,7 @@ pub(super) async fn run(
             StatusCode::GATEWAY_TIMEOUT, "wait_timeout", "Condition was not observed before the deadline", Some(pid))),
         result = observe(changes, identity, args.condition, initial) => result?,
         result = spell => result?,
+        error = server.equipment_refreshes.refresh(state, identity), if refresh_equipment => return Err(error),
     };
     snapshot::current(selected(&state.snapshot(), identity)?)?;
     Ok(WaitResult {

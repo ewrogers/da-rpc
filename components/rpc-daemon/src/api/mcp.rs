@@ -1,6 +1,7 @@
 //! Stateless MCP adapter for the daemon's existing observations and commands.
 
 mod capture;
+mod inventory;
 mod nearby;
 mod snapshot;
 mod wait;
@@ -11,8 +12,9 @@ use super::{
 };
 use crate::commands::{
     self, ActionDirection, CommandStatus, Destination, WalkDestinationOptions, WalkOptions, dialog,
-    message_dialog, movement,
+    interaction, message_dialog, movement,
 };
+use inventory::{EquipmentRefreshes, ItemSelector};
 use nearby::NearbyQuery;
 use rmcp::{
     ErrorData,
@@ -44,6 +46,7 @@ pub(super) fn service(
         .with_max_request_body_bytes(MAX_MCP_BODY);
     let captures = capture::Captures::default();
     let wait_slots = Arc::new(Semaphore::new(32));
+    let equipment_refreshes = EquipmentRefreshes::default();
     StreamableHttpService::new(
         move || {
             Ok(Server {
@@ -51,6 +54,7 @@ pub(super) fn service(
                 captures: captures.clone(),
                 shutdown: shutdown.clone(),
                 wait_slots: Arc::clone(&wait_slots),
+                equipment_refreshes: equipment_refreshes.clone(),
             })
         },
         Default::default(),
@@ -64,6 +68,7 @@ pub(super) struct Server {
     captures: capture::Captures,
     shutdown: super::Shutdown,
     wait_slots: Arc<Semaphore>,
+    equipment_refreshes: EquipmentRefreshes,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -128,13 +133,33 @@ struct Turn {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct WalkTo {
+struct TileTarget {
     /// PID as a string or character name.
     client: String,
-    /// Zero-based destination column on the current map.
+    /// Zero-based column on the current map.
+    #[schemars(range(min = 0))]
     x: i32,
-    /// Zero-based destination row on the current map.
+    /// Zero-based row on the current map.
+    #[schemars(range(min = 0))]
     y: i32,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[schemars(extend("unevaluatedProperties" = false))]
+struct UseItem {
+    /// PID as a string or character name.
+    client: String,
+    #[serde(flatten)]
+    item: ItemSelector,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Unequip {
+    /// PID as a string or character name.
+    client: String,
+    /// Occupied equipment slot from get_equipment.
+    slot: interaction::EquipmentSlotName,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -218,7 +243,7 @@ impl Server {
     }
 
     /// Wait asynchronously for one condition on the selected client. State can match
-    /// immediately. Changes and spell completion are measured from this call onward.
+    /// immediately. Start change waits before acting or supply a starting gold balance.
     #[tool(annotations(read_only_hint = true))]
     async fn wait_for(
         &self,
@@ -241,13 +266,43 @@ impl Server {
     /// Read current inventory slots and items.
     #[tool(annotations(read_only_hint = true))]
     fn get_inventory(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
-        result(observation(&self.state, &arg.client, Inventory::from_model))
+        result(
+            snapshot::resolve(&self.state, &arg.client)
+                .map(|(identity, current)| Inventory::from_model(identity.pid, &current)),
+        )
     }
 
     /// Read currently equipped items.
     #[tool(annotations(read_only_hint = true))]
-    fn get_equipment(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
-        result(observation(&self.state, &arg.client, Equipment::from_model))
+    async fn get_equipment(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
+        result(
+            commands::recent_snapshot(&self.state, &arg.client)
+                .await
+                .map(|(pid, _, current)| Equipment::from_model(pid, &current)),
+        )
+    }
+
+    /// Use, consume or equip an item by slot or first matching name. Prefer slot for duplicates.
+    #[tool(annotations(read_only_hint = false))]
+    async fn use_item(&self, Parameters(arg): Parameters<UseItem>) -> ToolResult {
+        let (slot, name) = match &arg.item {
+            ItemSelector::Slot { slot } => (Some(*slot), None),
+            ItemSelector::Name { name } => (None, Some(name.as_str())),
+        };
+        command(interaction::activate_item(&self.state, &arg.client, slot, name).await)
+    }
+
+    /// Remove gear from one equipment slot. Check equipment_changed or get_equipment to confirm.
+    #[tool(annotations(read_only_hint = false))]
+    async fn unequip(&self, Parameters(arg): Parameters<Unequip>) -> ToolResult {
+        command(interaction::remove_equipment(&self.state, &arg.client, arg.slot).await)
+    }
+
+    /// Request pickup at a ground item's current tile. The tile can contain more than one item.
+    #[tool(annotations(read_only_hint = false))]
+    async fn pickup_item(&self, Parameters(arg): Parameters<TileTarget>) -> ToolResult {
+        let position = Destination { x: arg.x, y: arg.y };
+        command(interaction::pick_up(&self.state, &arg.client, position).await)
     }
 
     /// Read the current skillbook.
@@ -318,7 +373,7 @@ impl Server {
 
     /// Start walking to a tile. Execution starts the route. Check get_character for arrival.
     #[tool(annotations(read_only_hint = false))]
-    async fn walk_to(&self, Parameters(arg): Parameters<WalkTo>) -> ToolResult {
+    async fn walk_to(&self, Parameters(arg): Parameters<TileTarget>) -> ToolResult {
         let destination = Destination { x: arg.x, y: arg.y };
         let walk = WalkOptions::Destination(WalkDestinationOptions { destination });
         command(movement::start_walk(&self.state, &arg.client, walk).await)

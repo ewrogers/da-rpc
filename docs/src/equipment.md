@@ -71,15 +71,15 @@ equipment snapshot or incremental equipment support confirms server state.
 The action payload is documented under
 [Inventory and equipment events](events.md#inventory-and-equipment-events).
 
-Equipment is included in the complete client baseline and exposed through
-REST. The current implementation does not yet track later gear changes or
-publish a dedicated `equipment.changed` SSE event.
+Equipment is included in complete client snapshots. The daemon does not track
+gear incrementally or publish a dedicated `equipment.changed` SSE event.
 
 `/equipment` therefore reflects the most recent complete baseline. A new daemon
 connection or resynchronization captures a fresh baseline before its
-`stream.ready` boundary. Until incremental equipment tracking is added, the
-absence of an event or REST change is not proof that the character has not
-changed gear.
+`stream.ready` boundary. The [MCP equipment tools](mcp.md#use-and-pick-up-items)
+can refresh that baseline on demand. Pending `equipment_changed` waits compare
+observed slots across snapshots, so a change that reverses between snapshots
+can go unseen.
 
 ## Availability
 

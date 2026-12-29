@@ -1,9 +1,14 @@
 use super::*;
-use crate::{api::router_with_shutdown, commands::ClientOperation, shutdown::Shutdown};
+use crate::{
+    api::router_with_shutdown,
+    commands::{ClientOperation, SnapshotFreshness},
+    shutdown::Shutdown,
+};
 use axum::Router;
 use serde_json::json;
 
 mod dialogs;
+mod inventory;
 mod nearby;
 mod observations;
 
@@ -43,6 +48,64 @@ async fn call(app: &Router, name: &str, arguments: Value) -> Value {
     .await;
     assert!(reply["result"].is_object(), "{reply}");
     reply["result"].clone()
+}
+
+async fn routed(
+    snapshot: ModelClientSnapshot,
+    name: &str,
+    args: Value,
+    refresh: Option<SnapshotFreshness>,
+    expected: Option<CommandKind>,
+) -> Value {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let (events, _events) = mpsc::channel();
+    let (_, registry) = state_and_registry_with_snapshot(snapshot.clone());
+    let state = ApiState::new(registry.snapshot(), Arc::new(FakeLifecycle), events);
+    let app = enabled(state.with_command_sender(sender));
+    let worker = std::thread::spawn(move || {
+        let receive = || {
+            let call = receiver.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(call.pid, 42);
+            assert_eq!(call.identity, RegistryClientIdentity::from_hello(hello()));
+            call
+        };
+        if let Some(freshness) = refresh {
+            let call = receive();
+            assert_eq!(call.operation, ClientOperation::Snapshot(freshness));
+            call.reply
+                .send(CommandReply::Snapshot(Box::new(snapshot)))
+                .unwrap();
+        }
+        if let Some(kind) = expected {
+            let call = receive();
+            assert!(matches!(call.operation,
+                ClientOperation::Command(CommandOperation::Submit { kind: actual, .. })
+                if actual == kind
+            ));
+            call.reply
+                .send(CommandReply::Result(CommandResult::Status(CommandStatus {
+                    command_id: 13,
+                    kind,
+                    state: CommandState::Accepted,
+                    enqueued_tick_ms: 10,
+                    deadline_tick_ms: 1010,
+                    started_tick_ms: None,
+                    completed_tick_ms: None,
+                    execution_us: None,
+                    main_thread_id: None,
+                    failure: None,
+                })))
+                .unwrap();
+        }
+        receiver
+    });
+    let result = call(&app, name, args).await;
+    assert!(worker.join().unwrap().try_recv().is_err());
+    if expected.is_some() {
+        assert_eq!(result["structuredContent"]["state"], "accepted", "{result}");
+        assert_eq!(result["structuredContent"]["command_id"], 13);
+    }
+    result["structuredContent"].clone()
 }
 
 #[tokio::test]
@@ -90,7 +153,14 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], true);
     }
-    for name in ["interact", "respond_dialog", "dismiss_dialog"] {
+    for name in [
+        "interact",
+        "respond_dialog",
+        "dismiss_dialog",
+        "use_item",
+        "unequip",
+        "pickup_item",
+    ] {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], false);
     }
     let respond = &find("respond_dialog")["inputSchema"];
@@ -120,7 +190,27 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 10);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 18);
+    let quantity = wait["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["properties"]["condition"]["const"] == "item_quantity")
+        .unwrap();
+    assert_eq!(quantity["properties"]["quantity"]["minimum"], 0);
+    for input in [&find("use_item")["inputSchema"], quantity] {
+        assert_eq!(input["not"]["required"], json!(["slot", "name"]), "{input}");
+        assert_eq!(input["anyOf"][0]["properties"]["slot"]["minimum"], 1);
+        assert_eq!(input["anyOf"][0]["properties"]["slot"]["maximum"], 59);
+        assert_eq!(input["anyOf"][1]["properties"]["name"]["minLength"], 1);
+    }
+    let slots = &find("unequip")["inputSchema"]["properties"]["slot"]["enum"];
+    assert_eq!(slots.as_array().unwrap().len(), 18);
+    assert!(slots.as_array().unwrap().contains(&json!("left_ring")));
+    assert_eq!(
+        find("pickup_item")["inputSchema"]["properties"]["x"]["minimum"],
+        0
+    );
     assert_eq!(wait["properties"]["timeout_ms"]["maximum"], 60_000);
     assert_eq!(wait["properties"]["timeout_ms"]["default"], 10_000);
     assert_eq!(find("capture_frame")["annotations"]["readOnlyHint"], true);
@@ -244,7 +334,6 @@ async fn observations_match_rest_and_refuse_stale_data() {
     for (tool, path) in [
         ("get_character", "status"),
         ("get_inventory", "items"),
-        ("get_equipment", "equipment"),
         ("get_skills", "skills"),
         ("get_spells", "spells"),
         ("get_active_effects", "effects"),

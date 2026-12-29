@@ -1,6 +1,7 @@
 use super::*;
+use darpc_model::StatusUpdate;
 
-fn replacement(snapshot: ModelClientSnapshot) -> ConnectionEvent {
+pub(super) fn replacement(snapshot: ModelClientSnapshot) -> ConnectionEvent {
     ConnectionEvent::Snapshot {
         pid: 42,
         identity: RegistryClientIdentity::from_hello(hello()),
@@ -8,7 +9,7 @@ fn replacement(snapshot: ModelClientSnapshot) -> ConnectionEvent {
     }
 }
 
-fn batch(updates: Vec<StateUpdate>) -> ConnectionEvent {
+pub(super) fn batch(updates: Vec<StateUpdate>) -> ConnectionEvent {
     ConnectionEvent::StateEvents {
         pid: 42,
         identity: RegistryClientIdentity::from_hello(hello()),
@@ -24,7 +25,7 @@ fn batch(updates: Vec<StateUpdate>) -> ConnectionEvent {
     }
 }
 
-async fn subscribed(state: &ApiState, count: usize) {
+pub(super) async fn subscribed(state: &ApiState, count: usize) {
     tokio::time::timeout(Duration::from_secs(2), async {
         while state.observations.receiver_count() < count {
             tokio::task::yield_now().await;
@@ -34,7 +35,7 @@ async fn subscribed(state: &ApiState, count: usize) {
     .expect("wait did not subscribe");
 }
 
-async fn wait_during(args: Value, changes: Vec<ConnectionEvent>) -> Value {
+pub(super) async fn wait_during(args: Value, changes: Vec<ConnectionEvent>) -> Value {
     let (state, mut registry) = state_and_registry();
     let app = enabled(state.clone());
     let (result, ()) = tokio::join!(call(&app, "wait_for", args), async {
@@ -102,6 +103,9 @@ async fn current_conditions_match_without_another_event_or_command() {
         json!({"condition":"arrived","x":11,"y":22}),
         json!({"condition":"dialog_opened"}),
         json!({"condition":"health_below","threshold":81}),
+        json!({"condition":"health_above","threshold":79}),
+        json!({"condition":"mana_below","threshold":61}),
+        json!({"condition":"mana_above","threshold":59}),
         json!({"condition":"object_appeared","object_id":3}),
         json!({"condition":"effect_applied","icon":300}),
         json!({"condition":"in_game"}),
@@ -149,8 +153,15 @@ async fn waiting_for_changes_never_matches_the_initial_state_and_releases_subscr
     let app = enabled(state.clone());
     for mut args in [
         json!({"condition":"health_below","threshold":80}),
+        json!({"condition":"health_above","threshold":80}),
+        json!({"condition":"mana_above","threshold":60}),
+        json!({"condition":"mana_below","threshold":60}),
         json!({"condition":"dialog_changed","revision":7}),
         json!({"condition":"inventory_changed"}),
+        json!({"condition":"item_quantity","name":"Dark Belt","quantity":2}),
+        json!({"condition":"gold_changed"}),
+        json!({"condition":"gold_changed","from":99}),
+        json!({"condition":"equipment_changed"}),
         json!({"condition":"map_changed"}),
         json!({"condition":"spell_finished"}),
         json!({"condition":"effect_applied"}),
@@ -166,6 +177,74 @@ async fn waiting_for_changes_never_matches_the_initial_state_and_releases_subscr
         );
         assert_eq!(state.observations.receiver_count(), 0);
         assert_eq!(state.published_events.receiver_count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn health_and_mana_waits_use_the_matching_status_update_and_maximum() {
+    for (condition, field, value) in [
+        ("health_full", "health", 100),
+        ("mana_full", "mana", 70),
+        ("health_above", "health", 100),
+        ("mana_above", "mana", 70),
+        ("health_below", "health", 79),
+        ("mana_below", "mana", 59),
+    ] {
+        let mut args = json!({"client":"42", "condition":condition, "timeout_ms":500});
+        let max = format!("max_{field}");
+        if !condition.ends_with("_full") {
+            args["threshold"] = if field == "health" {
+                json!(80)
+            } else {
+                json!(60)
+            };
+        }
+        let vitals = darpc_model::CurrentVitals {
+            health: if field == "health" { value } else { 80 },
+            mana: if field == "mana" { value } else { 60 },
+        };
+        let data = wait_during(
+            args,
+            vec![batch(vec![StateUpdate::Status(StatusUpdate {
+                vitals: Some(vitals),
+                ..StatusUpdate::default()
+            })])],
+        )
+        .await;
+        assert_eq!(data["condition"], condition, "{data}");
+        assert_eq!(data[field], value);
+        assert_eq!(data["observation"]["event_sequence"], 3);
+        if condition.ends_with("_full") {
+            assert_eq!(data[max], value);
+        }
+    }
+}
+
+#[tokio::test]
+async fn full_waits_match_immediately_only_with_a_positive_maximum() {
+    for filled in [false, true] {
+        let mut snapshot = game_snapshot();
+        let vitals = &mut snapshot.character.as_mut().unwrap().vitals;
+        vitals.health = if filled { vitals.max_health } else { 0 };
+        vitals.mana = if filled { vitals.max_mana } else { 0 };
+        vitals.max_health = vitals.health;
+        vitals.max_mana = vitals.mana;
+        let app = enabled(state_with_snapshot(snapshot));
+        for condition in ["health_full", "mana_full"] {
+            let reply = call(
+                &app,
+                "wait_for",
+                json!({"client":"42","condition":condition,"timeout_ms":20}),
+            )
+            .await;
+            let data = &reply["structuredContent"];
+            if filled {
+                assert_eq!(data["condition"], condition);
+                assert_eq!(data["observation"]["event_sequence"], 2);
+            } else {
+                assert_eq!(data["error"]["code"], "wait_timeout");
+            }
+        }
     }
 }
 
@@ -300,7 +379,21 @@ async fn invalid_or_extraneous_condition_fields_are_rejected() {
         json!({"condition":"arrived","x":100,"y":0}),
         json!({"condition":"arrived","x":-1,"y":0}),
         json!({"condition":"health_below","threshold":0}),
+        json!({"condition":"mana_below","threshold":0}),
+        json!({"condition":"mana_above","threshold":-1}),
+        json!({"condition":"health_above"}),
+        json!({"condition":"health_full","threshold":100}),
+        json!({"condition":"mana_full","threshold":70}),
         json!({"condition":"spell_finished","slot":91}),
+        json!({"condition":"item_quantity","name":" ","quantity":0}),
+        json!({"condition":"item_quantity","name":"Dark Belt"}),
+        json!({"condition":"item_quantity","slot":0,"quantity":0}),
+        json!({"condition":"item_quantity","slot":60,"quantity":0}),
+        json!({"condition":"item_quantity","slot":1,"name":"Dark Belt","quantity":3}),
+        json!({"condition":"item_quantity","quantity":0}),
+        json!({"condition":"item_quantity","name":"Rum","quantity":-1}),
+        json!({"condition":"gold_changed","from":-1}),
+        json!({"condition":"equipment_changed","slot":"head"}),
         json!({"condition":"in_game","timeout_ms":0}),
         json!({"condition":"in_game","timeout_ms":60001}),
         json!({"condition":"in_game","x":2}),
@@ -356,6 +449,7 @@ async fn disconnect_and_stale_data_interrupt_waits_and_reject_further_reads() {
             ("get_snapshot", json!({"client":"42"})),
             ("get_nearby_objects", json!({"client":"42"})),
             ("get_dialog", json!({"client":"42"})),
+            ("get_inventory", json!({"client":"42"})),
             ("wait_for", json!({"client":"42","condition":"in_game"})),
         ] {
             let result = call(&app, tool, args).await;

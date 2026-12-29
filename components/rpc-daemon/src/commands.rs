@@ -642,6 +642,16 @@ async fn snapshot(
     freshness: SnapshotFreshness,
 ) -> Result<(u32, ClientIdentity, Box<GameSnapshot>), ApiError> {
     let (pid, identity) = connected_client(state, identifier)?;
+    let snapshot = snapshot_for(state, identity, freshness).await?;
+    Ok((pid, identity, snapshot))
+}
+
+pub(crate) async fn snapshot_for(
+    state: &ApiState,
+    identity: ClientIdentity,
+    freshness: SnapshotFreshness,
+) -> Result<Box<GameSnapshot>, ApiError> {
+    let pid = identity.pid;
     let receiver = state.route_snapshot(pid, identity, freshness)?;
     let reply = timeout(ROUTE_TIMEOUT, receiver)
         .await
@@ -655,7 +665,7 @@ async fn snapshot(
         })?
         .map_err(|_| unavailable(pid))?;
     match reply {
-        CommandReply::Snapshot(snapshot) => Ok((pid, identity, snapshot)),
+        CommandReply::Snapshot(snapshot) => Ok(snapshot),
         CommandReply::Busy => Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "snapshot_queue_full",

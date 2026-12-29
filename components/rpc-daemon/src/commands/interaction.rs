@@ -1,6 +1,7 @@
 use super::*;
 use darpc_model::{EquipmentSlot, InventoryItem};
 use darpc_protocol::{GoldTransfer, ItemSlot, ItemTransfer, TilePosition, TransferTarget};
+use rmcp::schemars;
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -76,9 +77,12 @@ enum ObjectTarget {
     Id(u32),
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
-enum EquipmentSlotName {
+#[schemars(inline)]
+pub(crate) enum EquipmentSlotName {
     Weapon,
     Armor,
     Shield,
@@ -106,10 +110,24 @@ pub(crate) async fn use_item(
     request: Result<Json<UseItemOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    let slot = resolve_item(pid, &snapshot, request.slot, request.name.as_deref())?.slot;
-    submit_action(
-        &state,
+    activate_item(&state, &identifier, request.slot, request.name.as_deref())
+        .await
+        .map(action_response)
+}
+
+pub(crate) async fn activate_item(
+    state: &ApiState,
+    identifier: &str,
+    slot: Option<u8>,
+    name: Option<&str>,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = action_client(state, identifier)?;
+    if name.is_some_and(|name| name.trim().is_empty()) {
+        return Err(bad_request(pid, "item name must not be blank"));
+    }
+    let slot = resolve_item(pid, &snapshot, slot, name)?.slot;
+    execute_action(
+        state,
         pid,
         identity,
         ProtocolKind::UseItem(item_slot(pid, slot)?),
@@ -249,15 +267,25 @@ pub(crate) async fn pickup_item(
     request: Result<Json<PickupItemOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, snapshot) = action_client(&state, &identifier)?;
-    validate_destination(pid, &snapshot, request.position)?;
-    submit_action(
-        &state,
+    pick_up(&state, &identifier, request.position)
+        .await
+        .map(action_response)
+}
+
+pub(crate) async fn pick_up(
+    state: &ApiState,
+    identifier: &str,
+    position: Destination,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, snapshot) = action_client(state, identifier)?;
+    validate_destination(pid, &snapshot, position)?;
+    execute_action(
+        state,
         pid,
         identity,
         ProtocolKind::PickupItem(TilePosition {
-            x: request.position.x,
-            y: request.position.y,
+            x: position.x,
+            y: position.y,
         }),
     )
     .await
@@ -270,14 +298,18 @@ pub(crate) async fn unequip(
     request: Result<Json<UnequipOptions>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CommandStatus>), ApiError> {
     let Json(request) = action_request(request)?;
-    let (pid, identity, _) = action_client(&state, &identifier)?;
-    submit_action(
-        &state,
-        pid,
-        identity,
-        ProtocolKind::Unequip(request.slot.into()),
-    )
-    .await
+    remove_equipment(&state, &identifier, request.slot)
+        .await
+        .map(action_response)
+}
+
+pub(crate) async fn remove_equipment(
+    state: &ApiState,
+    identifier: &str,
+    slot: EquipmentSlotName,
+) -> Result<CommandStatus, ApiError> {
+    let (pid, identity, _) = action_client(state, identifier)?;
+    execute_action(state, pid, identity, ProtocolKind::Unequip(slot.into())).await
 }
 
 #[utoipa::path(post, path = "/clients/{client}/emote", params(("client" = String, Path)), request_body = EmoteOptions, responses((status = 200, body = CommandStatus), (status = 202, body = CommandStatus), (status = 400, body = crate::api::ErrorState), (status = 409, body = crate::api::ErrorState)))]

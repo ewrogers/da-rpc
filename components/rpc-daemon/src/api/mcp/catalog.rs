@@ -3,13 +3,14 @@
 use super::{ApiError, ApiState, CommandStatus, dialog, snapshot};
 use crate::{
     api::resolve_client,
-    dialog::merchant::{MerchantContext, Service},
+    dialog::merchant::{MerchantContext, Service, offered_item},
     registry::ClientIdentity,
-    state::ObservationMetadata,
+    state::{InventoryItem, ObservationMetadata},
 };
 use axum::http::StatusCode;
 use darpc_model::{
-    ClientLifecycle, ClientSnapshot, DialogInteraction, DialogItem, DialogKind, DialogState,
+    ClientLifecycle, ClientSnapshot, DialogInteraction, DialogItem, DialogKind, DialogSlot,
+    DialogState,
 };
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
@@ -111,6 +112,29 @@ impl Merchant {
         Ok(page)
     }
 
+    pub(super) fn check_npc(
+        &self,
+        page: &DialogState,
+        npc: Option<&dialog::ObjectTarget>,
+    ) -> Result<(), ApiError> {
+        if let Some(npc) = npc {
+            if !npc.valid_speaker() {
+                return Err(invalid(
+                    self.identity.pid,
+                    "Supply a positive NPC ID or nonblank speaker name",
+                ));
+            }
+            if !npc.matches_speaker(page) {
+                return Err(conflict(
+                    self.identity.pid,
+                    "wrong_merchant",
+                    "The open page belongs to another NPC",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn items(&self, source: Service) -> Result<(&DialogState, &[DialogItem]), ApiError> {
         let pid = self.identity.pid;
         let page = ready(pid, &self.snapshot)?;
@@ -128,6 +152,14 @@ impl Merchant {
         };
         Err(conflict(pid, "wrong_merchant_page", message))
     }
+}
+
+fn contains_name(name: Option<&str>, query: &str) -> bool {
+    name.is_some_and(|name| {
+        name.as_bytes()
+            .windows(query.len())
+            .any(|part| part.eq_ignore_ascii_case(query.as_bytes()))
+    })
 }
 
 pub(super) fn browse(state: &ApiState, args: Browse, source: Service) -> Result<Catalog, ApiError> {
@@ -149,11 +181,7 @@ pub(super) fn browse(state: &ApiState, args: Browse, source: Service) -> Result<
     let mut items = Vec::new();
     for row in rows {
         if let Some(query) = &args.name
-            && !row.name.as_ref().is_some_and(|name| {
-                name.as_bytes()
-                    .windows(query.len())
-                    .any(|part| part.eq_ignore_ascii_case(query.as_bytes()))
-            })
+            && !contains_name(row.name.as_deref(), query)
         {
             continue;
         }
@@ -178,6 +206,120 @@ pub(super) fn browse(state: &ApiState, args: Browse, source: Service) -> Result<
         npc_id: page.target.id,
         npc: page.speaker.name.clone(),
         total,
+        items,
+    })
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EligibleItems {
+    client: String,
+    /// Match a substring of the inventory name, ignoring ASCII case.
+    #[schemars(length(min = 1, max = 255))]
+    name: Option<String>,
+    /// One-based inventory slot. Can be combined with name.
+    #[schemars(range(min = 1, max = darpc_protocol::MAX_ITEM_SLOT))]
+    slot: Option<u8>,
+}
+
+#[derive(Serialize)]
+pub(super) struct EligibleList {
+    observation: ObservationMetadata,
+    revision: u32,
+    npc_id: u32,
+    npc: Option<String>,
+    service: Service,
+    total: usize,
+    items: Vec<EligibleItem>,
+}
+
+#[derive(Serialize)]
+pub(super) struct EligibleItem {
+    index: u16,
+    #[serde(flatten)]
+    item: InventoryItem,
+}
+
+impl EligibleItem {
+    pub(super) fn new(index: u16, item: &darpc_model::InventoryItem) -> Self {
+        Self {
+            index,
+            item: InventoryItem::from(item),
+        }
+    }
+}
+
+// A missing or ambiguous slot invalidates the picker. An empty picker is valid.
+pub(super) fn eligible_rows<'a>(
+    current: &'a ClientSnapshot,
+    rows: &[DialogSlot],
+) -> Option<Vec<(u16, &'a darpc_model::InventoryItem)>> {
+    if rows.len() > usize::from(darpc_protocol::MAX_ITEM_SLOT) {
+        return None;
+    }
+    let mut verified = Vec::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        if rows[..i]
+            .iter()
+            .any(|other| other.index == row.index || other.slot == row.slot)
+        {
+            return None;
+        }
+        verified.push((row.index, offered_item(current, row)?));
+    }
+    Some(verified)
+}
+
+pub(super) fn eligible(state: &ApiState, args: EligibleItems) -> Result<EligibleList, ApiError> {
+    let menu = Merchant::resolve(state, &args.client)?;
+    let pid = menu.identity.pid;
+    if args
+        .name
+        .as_ref()
+        .is_some_and(|name| name.trim().is_empty() || name.len() > 255)
+        || args
+            .slot
+            .is_some_and(|slot| darpc_protocol::ItemSlot::new(slot).is_none())
+    {
+        return Err(invalid(
+            pid,
+            "Use a valid inventory slot and a nonblank name up to 255 bytes",
+        ));
+    }
+    let page = ready(pid, &menu.snapshot)?;
+    let (Some(context), DialogInteraction::Inventory(rows)) = (&menu.context, &page.interaction)
+    else {
+        return Err(conflict(
+            pid,
+            "wrong_merchant_page",
+            "Open Sell, Fix Item or Deposit Item and wait for the inventory picker",
+        ));
+    };
+    let rows = eligible_rows(&menu.snapshot, rows).ok_or_else(|| {
+        conflict(
+            pid,
+            "stale_item",
+            "Reopen the inventory picker to verify the offered items",
+        )
+    })?;
+    let items: Vec<_> = rows
+        .into_iter()
+        .filter(|(_, item)| {
+            args.slot.is_none_or(|slot| item.slot == slot)
+                && args
+                    .name
+                    .as_deref()
+                    .is_none_or(|query| contains_name(item.name.as_deref(), query))
+        })
+        .map(|(index, item)| EligibleItem::new(index, item))
+        .collect();
+    Ok(EligibleList {
+        observation: ObservationMetadata::from_model(pid, &menu.snapshot),
+        revision: page.revision,
+        npc_id: page.target.id,
+        npc: page.speaker.name.clone(),
+        service: context.service,
+        total: items.len(),
         items,
     })
 }

@@ -196,11 +196,13 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 71);
+    assert_eq!(tools.len(), 75);
     let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
     for name in [
         "get_shop_items",
         "get_bank_items",
+        "get_bank_prompt",
+        "get_eligible_items",
         "get_repair_quote",
         "get_sell_quote",
         "get_slot_layout",
@@ -340,6 +342,21 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     let answer = &find("respond_to_quote")["inputSchema"]["properties"];
     assert_eq!(answer["action"]["enum"], json!(["accept", "decline"]));
     assert!(answer["max_price"].is_object() && answer["min_price"].is_object());
+    for name in ["deposit_gold", "withdraw_gold"] {
+        let tool = find(name);
+        assert_eq!(tool["annotations"]["readOnlyHint"], false);
+        assert_eq!(tool["annotations"]["destructiveHint"], true);
+        assert_eq!(tool["annotations"]["idempotentHint"], false);
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"], json!(["client", "revision", "amount"]));
+        assert_eq!(schema["properties"]["revision"]["minimum"], 1);
+        assert_eq!(schema["properties"]["amount"]["minimum"], 1);
+        assert!(schema["properties"]["npc"].is_object());
+    }
+    let picker = &find("get_eligible_items")["inputSchema"]["properties"];
+    assert_eq!(picker["slot"]["maximum"], 59);
+    assert_eq!(picker["name"]["minLength"], 1);
     let buy = find("buy_item");
     assert_eq!(buy["annotations"]["readOnlyHint"], false);
     assert_eq!(buy["annotations"]["destructiveHint"], true);
@@ -380,7 +397,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 66);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 71);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -655,6 +672,14 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     for name in ["gold_increased", "gold_decreased"] {
         assert!(condition(name)["properties"]["from"].is_object());
     }
+    for name in ["gold_at_least", "gold_at_most"] {
+        assert_eq!(condition(name)["properties"]["threshold"]["minimum"], 0);
+    }
+    let delta = &condition("gold_delta")["properties"];
+    assert_eq!(delta["from"]["minimum"], 0);
+    assert_eq!(delta["delta"]["minimum"], -4294967295_i64);
+    assert_eq!(delta["delta"]["maximum"], 4294967295_i64);
+    assert_eq!(delta["delta"]["not"]["const"], 0);
     assert!(condition("dialog_closed").is_object());
     let ready = &condition("dialog_ready")["properties"];
     assert!(ready["npc"].is_object());
@@ -664,17 +689,28 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "sell_quote_ready",
         "repair_quote_ready",
         "shop_item_available",
+        "bank_item_available",
+        "merchant_item_eligible",
     ] {
         assert!(condition(name)["properties"]["npc"].is_object());
     }
     assert!(condition("merchant_service_ready")["properties"]["service"].is_object());
     assert!(condition("shop_item_available")["properties"]["max_price"].is_object());
+    assert_eq!(
+        condition("bank_item_available")["properties"]["min_quantity"]["minimum"],
+        1
+    );
+    assert_eq!(
+        condition("merchant_item_eligible")["properties"]["service"]["enum"],
+        json!(["sell", "fix_item", "deposit_item", null])
+    );
     let quantity = condition("item_quantity");
     assert_eq!(quantity["properties"]["quantity"]["minimum"], 0);
     for input in [
         &find("use_item")["inputSchema"],
         &find("request_item_quote")["inputSchema"],
         quantity,
+        condition("merchant_item_eligible"),
         condition("item_quantity_increased"),
         condition("item_quantity_decreased"),
     ] {

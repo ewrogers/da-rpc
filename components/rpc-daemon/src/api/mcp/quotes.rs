@@ -30,21 +30,7 @@ pub(super) async fn open(state: &ApiState, args: OpenService) -> Result<CommandS
     let menu = Merchant::resolve(state, &args.client)?;
     let pid = menu.identity.pid;
     let page = menu.page(args.revision)?;
-    if let Some(npc) = args.npc {
-        if !npc.valid_speaker() {
-            return Err(invalid(
-                pid,
-                "Supply a positive NPC ID or nonblank speaker name",
-            ));
-        }
-        if !npc.matches_speaker(page) {
-            return Err(conflict(
-                pid,
-                "wrong_merchant",
-                "The open page belongs to another NPC",
-            ));
-        }
-    }
+    menu.check_npc(page, args.npc.as_ref())?;
     let unavailable = || {
         conflict(
             pid,

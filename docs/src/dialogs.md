@@ -135,6 +135,11 @@ For a sale or repair, the [MCP quote tools](mcp.md#review-a-sale-or-repair)
 track the selected inventory slot from the service menu through the
 confirmation. A confirmation can show a price without naming the item.
 
+The [MCP inventory picker](mcp.md#find-eligible-inventory-items) joins
+offered rows to their current inventory slots. For Deposit Money and
+Withdraw Money, the [MCP gold tools](mcp.md#deposit-or-withdraw-gold)
+require the matching service and its current amount prompt.
+
 ## Answer a dialog
 
 Every dialog action includes the `revision` returned by the current dialog.

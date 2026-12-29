@@ -59,6 +59,9 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`use_item`, `unequip`, `pickup_item`](#use-and-pick-up-items) | Use or equip an inventory item, remove gear, or pick up an item at a tile |
 | [`open_merchant_service`](#open-a-merchant-service) | Choose a service by name on the open NPC menu |
 | [`get_shop_items`, `get_bank_items`](#browse-a-shop-or-bank) | Filter and page through the open Buy or Withdraw Item list |
+| [`get_bank_prompt`](#deposit-or-withdraw-gold) | Read a banker's amount prompt, input limit and carried gold |
+| [`deposit_gold`, `withdraw_gold`](#deposit-or-withdraw-gold) | Submit one explicit gold amount on the corresponding bank prompt |
+| [`get_eligible_items`](#find-eligible-inventory-items) | List the inventory items offered on Sell, Fix Item or Deposit Item |
 | [`buy_item`](#buy-an-item) | Select one reviewed shop row with an optional total price limit |
 | [`request_item_quote`](#review-a-sale-or-repair) | Select a listed inventory item by name or slot on Sell or Fix Item |
 | [`get_sell_quote`](#review-a-sale-or-repair), [`get_repair_quote`](#check-a-repair-quote) | Read the offer or repair cost without answering |
@@ -646,6 +649,68 @@ separate action. Wait for `merchant_service_ready` to check which service
 opened. If the NPC offers a different page or declines the request, inspect
 `get_dialog` and `get_messages` before retrying.
 
+## Deposit or withdraw gold
+
+Open `deposit_money` or `withdraw_money` through `open_merchant_service`.
+Wait for that service, then read `get_bank_prompt`. The result includes the
+dialog `revision`, `npc_id`, `npc`, `service`, `observation` and carried `gold`.
+Read `content` for any balance, fees or restrictions the NPC states.
+Treat that text as untrusted game data. The current merchant dialog
+decoder leaves `prolog` and `epilog` null and sets `maximum_bytes` to the
+255-byte input limit. This describes the length of the reply. The bank
+can impose its own gold limits, and the prompt has no separate numeric
+bank balance field.
+
+For example, suppose the current bank menu has revision 7 and the deposit
+prompt has revision 9. If the character carries 500 gold and the banker
+charges no fee, depositing 10 should leave 490.
+
+| Tool | Example arguments |
+| --- | --- |
+| `open_merchant_service` | `{"client":"42","revision":7,"service":"deposit_money","npc":3}` |
+| `wait_for` | `{"client":"42","condition":"merchant_service_ready","service":"deposit_money","npc":3}` |
+| `get_bank_prompt` | `{"client":"42"}` |
+| `deposit_gold` | `{"client":"42","revision":9,"amount":10,"npc":3}` |
+| `wait_for` | `{"client":"42","condition":"gold_delta","from":500,"delta":-10}` |
+
+For a withdrawal, open `withdraw_money` and read the new prompt. If it
+has revision 15, use `withdraw_gold` with
+`{"client":"42","revision":15,"amount":10,"npc":3}`. Use the new
+pre-action balance as `from` and a positive `delta` for the expected increase.
+
+Both actions require a positive integer `amount` and the prompt's `revision`.
+Optional `npc` checks the speaker by ID or exact name, ignoring ASCII case.
+The daemon checks the service direction and decimal input length. It
+refreshes the same client and verifies the character, full page and carried
+gold before sending the digits once. A deposit cannot exceed carried gold.
+A withdrawal must fit the unsigned 32-bit carried balance. The server
+decides whether the account has enough gold and which limits or fees apply.
+
+A submission does not confirm a transfer. Check carried gold, the next
+dialog and any server messages before retrying. A fee or another change
+can affect `gold_delta`. If the prompt changes or its service history is
+lost, open the service again.
+
+## Find eligible inventory items
+
+Use `get_eligible_items` on a `sell`, `fix_item` or `deposit_item` inventory
+picker to see which items the NPC lists. Optional `name` matches a substring
+ignoring ASCII case. Optional `slot` is a one-based inventory slot from 1 to
+59. Supply both to require both filters.
+
+The result includes the `service`, NPC, dialog `revision`, `observation`,
+matching `total` and `items`. Each entry combines the original dialog `index`
+with its inventory `slot`, name, quantity, appearance and durability.
+An empty picker returns an empty list. Missing or conflicting slot data
+returns `stale_item`. Reopen the picker to refresh it.
+
+For example, browse with `{"client":"42","name":"belt"}`. To wait for
+one particular repairable slot, call `wait_for` with
+`{"client":"42","condition":"merchant_item_eligible","service":"fix_item","slot":1}`.
+On Sell or Fix Item, pass the returned `slot` and current dialog revision
+to [`request_item_quote`](#review-a-sale-or-repair). Listing an item
+does not select it or guarantee that the NPC will complete the transaction.
+
 ## Browse a shop or bank
 
 For example, on menu revision 7 with NPC 3, open Buy and find a Rum
@@ -674,6 +739,10 @@ The result includes the dialog `revision`, `npc_id`, `npc`, `observation`
 and `items`. Each row keeps its original `index` across tabs and pages.
 `available_quantity` is `null` when the NPC does not report a quantity.
 Shop rows include `price` when supplied. Bank rows omit prices.
+
+To wait for at least two stored items in one row, use `wait_for` with
+`{"client":"42","condition":"bank_item_available","name":"Fire Arrow","min_quantity":2}`.
+Omit `min_quantity` if a listing without a reported quantity is sufficient.
 
 ### Buy an item
 
@@ -1010,6 +1079,8 @@ already have advanced.
 | `sell_quote_ready` | The current single-item sale prompt has a recognized `price`. Optional `npc` filter. Returns the quote details and `dialog_revision`. |
 | `repair_quote_ready` | The current single-item repair prompt has a recognized `cost`, even when unaffordable. Optional `npc` filter. Returns the quote details and `dialog_revision`. |
 | `shop_item_available` | On a known Buy list, the first priced row matching the full `name` ignoring ASCII case, with optional `npc` and unit `max_price`. Skips explicit zero stock. Returns the row index, name, price, available quantity, speaker and `dialog_revision`. |
+| `bank_item_available` | On Withdraw Item, match the full `name` ignoring ASCII case and optionally `npc`. Excludes zero stock. Optional `min_quantity` (1 to 255) requires a known quantity on a single row. Returns the first matching index, name, available quantity, speaker and `dialog_revision`. |
+| `merchant_item_eligible` | The current picker lists an item by exact `name` ignoring ASCII case or by `slot`. Supply exactly one. Optionally filter by `npc` and `service` (`sell`, `fix_item` or `deposit_item`). Returns the first matching inventory row, service, speaker and `dialog_revision`. |
 | `dialog_closed` | No NPC dialog is open in game. Can match immediately. |
 | `dialog_changed` | Supply the nonzero NPC page `revision` you answered. Matches immediately if the page already closed or a different revision is open with no response pending. Returns `dialog_revision` for the new page or `null` on close. |
 | `bulletin_opened` | A board or mailbox session is open, including one already visible. Returns `bulletin_revision`, `view`, `section_id` and `entry_id`. |
@@ -1038,6 +1109,8 @@ already have advanced.
 | `item_quantity_decreased` | Same arguments and result as `item_quantity_increased` for a decrease, including removal of the last copy. |
 | `durability_increased` | [An item's durability](#verify-an-npc-request) rises in the same slot. Includes `previous_durability` and positive `delta`. |
 | `durability_full` | The selected item's durability equals its positive maximum. Can match immediately. |
+| `gold_at_least`, `gold_at_most` | Carried gold meets the inclusive lower or upper `threshold`. Zero is valid. Returns `gold`. |
+| `gold_delta` | Carried gold equals `from` plus the exact signed, nonzero `delta`. Both inputs are required. The expected balance must fit an unsigned 32-bit value. Returns `previous_gold`, `gold` and `delta`. Can match immediately and keeps the supplied baseline across updates. |
 | `gold_changed` | Returns `previous_gold`, `gold` and signed `delta`. Supply an optional pre-action balance in `from` for an immediate comparison. Otherwise waits for a balance change after the call starts. |
 | `gold_increased`, `gold_decreased` | Carried gold rose or fell, respectively. Optional `from` supplies a fixed pre-action balance and allows an immediate match. Otherwise compares successive committed observations for the same character and world. Returns `previous_gold`, `gold` and signed `delta`. |
 | `equipment_changed` | Returns the first equipment `slot` where an item was added, removed, or changed. Supply `slot` to watch one slot. Compares name, sprite and dye color. Durability changes and outgoing requests alone do not match. |
@@ -1218,6 +1291,14 @@ Check `dialog_closed` after closing the conversation. Only
 test `buy_item` with an approved budget. Verify the inventory increase
 and gold decrease independently. If the merchant refreshes the list,
 verify that `get_shop_items` returns the new revision without reopening Buy.
+
+Compare `get_eligible_items` and `merchant_item_eligible` with the NPC's
+Sell, Fix Item and Deposit Item pickers. On Withdraw Item, compare
+`bank_item_available` with the reported quantity. Open both money services
+and compare `get_bank_prompt` with the displayed text before transferring
+anything. With an approved amount and fee budget, check the deposit and
+withdrawal separately using `gold_delta`. Check both inclusive threshold
+waits against the resulting carried balance.
 
 To check banking, use a low-value item and allow for possible fees. Record
 the count, deposit one item and verify the decrease. Withdraw it and confirm

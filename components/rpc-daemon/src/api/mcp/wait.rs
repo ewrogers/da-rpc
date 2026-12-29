@@ -116,6 +116,16 @@ enum Condition {
         /// Maximum displayed price for one item, in gold.
         max_price: Option<u32>,
     },
+    /// A named row on Withdraw Item is available. A minimum requires a reported quantity on one row.
+    BankItemAvailable {
+        npc: Option<ObjectTarget>,
+        #[schemars(length(min = 1, max = 255))]
+        name: String,
+        #[schemars(range(min = 1, max = 255))]
+        min_quantity: Option<u8>,
+    },
+    /// The merchant offers an inventory slot or exact item name on Sell, Fix Item or Deposit Item.
+    MerchantItemEligible(merchant::EligibleFilter),
     /// No NPC dialog is open. Can match immediately.
     DialogClosed {},
     /// The given NPC page closed or a different page is ready for a response.
@@ -204,6 +214,18 @@ enum Condition {
     GoldIncreased { from: Option<u32> },
     /// Carried gold falls. Supply a pre-action balance to match immediately.
     GoldDecreased { from: Option<u32> },
+    /// Carried gold is greater than or equal to the threshold.
+    GoldAtLeast { threshold: u32 },
+    /// Carried gold is less than or equal to the threshold.
+    GoldAtMost { threshold: u32 },
+    /// Carried gold differs from a supplied balance by this exact signed amount.
+    GoldDelta {
+        /// Fixed pre-action balance.
+        from: u32,
+        /// Negative for spending or depositing, positive for receiving or withdrawing.
+        #[schemars(range(min = -4294967295_i64, max = 4294967295_i64), extend("not" = {"const":0}))]
+        delta: i64,
+    },
     /// A worn item changes, optionally in one equipment slot. Ignores durability wear.
     EquipmentChanged { slot: Option<EquipmentSlotName> },
     /// A named player is in the tracked view, including hidden draws by default.
@@ -327,6 +349,8 @@ enum Outcome {
     SellQuoteReady(merchant::QuoteReady),
     RepairQuoteReady(merchant::QuoteReady),
     ShopItemAvailable(merchant::AvailableItem),
+    BankItemAvailable(merchant::StoredItem),
+    MerchantItemEligible(merchant::EligibleMatch),
     DialogClosed,
     DialogChanged {
         dialog_revision: Option<u32>,
@@ -415,6 +439,13 @@ enum Outcome {
     GoldChanged(GoldChange),
     GoldIncreased(GoldChange),
     GoldDecreased(GoldChange),
+    GoldAtLeast {
+        gold: u32,
+    },
+    GoldAtMost {
+        gold: u32,
+    },
+    GoldDelta(GoldChange),
     EquipmentChanged {
         slot: EquipmentSlot,
     },
@@ -537,10 +568,22 @@ impl Condition {
             ));
         }
         match *self {
-            Self::ShopItemAvailable { ref name, .. }
+            Self::ShopItemAvailable { ref name, .. } | Self::BankItemAvailable { ref name, .. }
                 if name.trim().is_empty() || name.len() > 255 =>
             {
-                Err(invalid("Supply a nonblank shop item name up to 255 bytes"))
+                Err(invalid("Supply a nonblank item name up to 255 bytes"))
+            }
+            Self::BankItemAvailable {
+                min_quantity: Some(0),
+                ..
+            } => Err(invalid("min_quantity must be positive")),
+            Self::MerchantItemEligible(ref filter) => filter.validate().map_err(invalid),
+            Self::GoldDelta { from, delta }
+                if delta == 0 || delta < -i64::from(from) || delta > i64::from(u32::MAX - from) =>
+            {
+                Err(invalid(
+                    "Supply a nonzero delta that keeps the resulting balance in range",
+                ))
             }
             Self::Arrived { x, y } => {
                 movement::validate_destination(pid, initial, Destination { x, y })
@@ -699,7 +742,9 @@ impl Condition {
             Self::MerchantServiceReady { .. }
             | Self::SellQuoteReady { .. }
             | Self::RepairQuoteReady { .. }
-            | Self::ShopItemAvailable { .. } => self.merchant_outcome(current, merchant),
+            | Self::ShopItemAvailable { .. }
+            | Self::BankItemAvailable { .. }
+            | Self::MerchantItemEligible(_) => self.merchant_outcome(current, merchant),
             Self::DialogReady(ref filter) => filter
                 .ready(current.dialog.as_ref()?)
                 .map(Outcome::DialogReady),
@@ -789,6 +834,18 @@ impl Condition {
                 .changed(prior_character(previous, current), character?)
                 .filter(|change| change.delta < 0)
                 .map(Outcome::ItemQuantityDecreased),
+            Self::GoldAtLeast { threshold } => {
+                let gold = character?.gold;
+                (gold >= threshold).then_some(Outcome::GoldAtLeast { gold })
+            }
+            Self::GoldAtMost { threshold } => {
+                let gold = character?.gold;
+                (gold <= threshold).then_some(Outcome::GoldAtMost { gold })
+            }
+            Self::GoldDelta { from, delta } => {
+                let change = GoldChange::between(from, character?.gold);
+                (change.delta == delta).then_some(Outcome::GoldDelta(change))
+            }
             Self::GoldChanged { from } => {
                 let before = from.or_else(|| prior.map(|old| old.gold))?;
                 let change = GoldChange::between(before, character?.gold);

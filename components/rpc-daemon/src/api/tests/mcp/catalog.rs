@@ -1,10 +1,31 @@
+mod bank;
 mod quotes;
 
 use super::{
     observations::{batch, replacement, wait_during},
     *,
 };
-use darpc_model::{DialogItem, DialogSubmission, DialogUpdate, StatusUpdate};
+use darpc_model::{DialogItem, DialogSlot, DialogSubmission, DialogUpdate, StatusUpdate};
+
+fn row(index: u16, slot: u8) -> DialogSlot {
+    DialogSlot {
+        index,
+        slot,
+        value: None,
+        name: None,
+        sprite: None,
+        color: None,
+    }
+}
+
+fn picker(service: &str) -> (ApiState, Registry) {
+    service_page(service, ModelDialogInteraction::Inventory(vec![row(6, 1)]))
+}
+
+async fn denied(state: &ApiState, tool: &str, args: Value, code: &str) {
+    let response = routed_with_state(state.clone(), tool, args, None, None).await;
+    assert_eq!(response["error"]["code"], code, "{response}");
+}
 
 fn item(index: u16, name: &str, value: Option<u32>, available_quantity: Option<u8>) -> DialogItem {
     DialogItem {

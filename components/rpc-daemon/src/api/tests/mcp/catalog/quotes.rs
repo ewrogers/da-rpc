@@ -1,23 +1,8 @@
 use super::*;
-use darpc_model::{DialogInput, DialogSlot};
+use darpc_model::DialogInput;
 
 const SALE: &str = "I'll give you 250 coins for that. Fair enough?";
 const REPAIR: &str = "I'll need 45 gold coins to fix that.  Ok?";
-
-fn row(index: u16, slot: u8) -> DialogSlot {
-    DialogSlot {
-        index,
-        slot,
-        value: None,
-        name: None,
-        sprite: None,
-        color: None,
-    }
-}
-
-fn picker(service: &str) -> (ApiState, Registry) {
-    service_page(service, ModelDialogInteraction::Inventory(vec![row(6, 1)]))
-}
 
 fn quote_page(state: &ApiState, registry: &mut Registry, text: &str) -> ModelDialogState {
     let mut page = select_item(state, registry, 6, 1);
@@ -60,11 +45,6 @@ async fn selected(state: ApiState, tool: &str, args: Value, index: u16) {
         })),
     )
     .await;
-}
-
-async fn denied(state: &ApiState, tool: &str, args: Value, code: &str) {
-    let response = routed_with_state(state.clone(), tool, args, None, None).await;
-    assert_eq!(response["error"]["code"], code, "{response}");
 }
 
 #[tokio::test]

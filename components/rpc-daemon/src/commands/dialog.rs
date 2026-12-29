@@ -214,6 +214,27 @@ pub(crate) async fn respond(
     respond_on(state, identity, &snapshot, revision, response).await
 }
 
+/// Bind the next merchant action to the same client, character and complete dialog.
+pub(crate) async fn refresh_reviewed(
+    state: &ApiState,
+    identity: ClientIdentity,
+    reviewed: &GameSnapshot,
+) -> Result<Box<GameSnapshot>, ApiError> {
+    let fresh = snapshot_for(state, identity, SnapshotFreshness::Fresh).await?;
+    if fresh.lifecycle != ClientLifecycle::InGame
+        || crate::state::prior_character(Some(reviewed), &fresh).is_none()
+        || reviewed.dialog.is_none()
+        || fresh.dialog != reviewed.dialog
+    {
+        return Err(conflict(
+            identity.pid,
+            "stale_dialog",
+            "Read the current merchant page and check the action again",
+        ));
+    }
+    Ok(fresh)
+}
+
 /// Keep the reviewed merchant, character and any selected item bound to the same client.
 /// The native selection also checks the revision and quantity on execution.
 pub(crate) async fn select_reviewed(
@@ -226,21 +247,10 @@ pub(crate) async fn select_reviewed(
     item: Option<&InventoryItem>,
 ) -> Result<CommandStatus, ApiError> {
     let pid = identity.pid;
-    let stale = || {
-        conflict(
-            pid,
-            "stale_dialog",
-            "Read the current merchant page and check the selection again",
-        )
+    let fresh = refresh_reviewed(state, identity, reviewed).await?;
+    let (Some(page), Some(character)) = (&fresh.dialog, &fresh.character) else {
+        return Err(conflict(pid, "stale_dialog", "Merchant page unavailable"));
     };
-    let page = reviewed.dialog.as_ref().ok_or_else(stale)?;
-    let fresh = snapshot_for(state, identity, SnapshotFreshness::Fresh).await?;
-    if fresh.lifecycle != ClientLifecycle::InGame
-        || crate::state::prior_character(Some(reviewed), &fresh).is_none()
-        || fresh.dialog.as_ref() != Some(page)
-    {
-        return Err(stale());
-    }
     if let Some(item) = item
         && crate::dialog::merchant::slot_item(&fresh, item.slot) != Some(item)
     {
@@ -250,7 +260,7 @@ pub(crate) async fn select_reviewed(
             "The selected inventory item changed",
         ));
     }
-    if u64::from(fresh.character.as_ref().ok_or_else(stale)?.gold) < cost {
+    if u64::from(character.gold) < cost {
         return Err(conflict(
             pid,
             "insufficient_gold",
@@ -267,7 +277,7 @@ pub(crate) async fn select_reviewed(
     .await
 }
 
-async fn respond_on(
+pub(crate) async fn respond_on(
     state: &ApiState,
     identity: ClientIdentity,
     snapshot: &GameSnapshot,

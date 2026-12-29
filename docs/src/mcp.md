@@ -57,9 +57,12 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`get_slot_layout`](#organize-slots) | Occupied and empty inventory, skill or spell slots |
 | [`swap_items`, `swap_skills`, `swap_spells`](#organize-slots) | Swap two entries in a panel or move one to an empty slot |
 | [`use_item`, `unequip`, `pickup_item`](#use-and-pick-up-items) | Use or equip an inventory item, remove gear, or pick up an item at a tile |
+| [`open_merchant_service`](#open-a-merchant-service) | Choose a service by name on the open NPC menu |
 | [`get_shop_items`, `get_bank_items`](#browse-a-shop-or-bank) | Filter and page through the open Buy or Withdraw Item list |
 | [`buy_item`](#buy-an-item) | Select one reviewed shop row with an optional total price limit |
-| [`get_repair_quote`](#check-a-repair-quote) | Check a single repair cost and gold shortfall without accepting |
+| [`request_item_quote`](#review-a-sale-or-repair) | Select a listed inventory item by name or slot on Sell or Fix Item |
+| [`get_sell_quote`](#review-a-sale-or-repair), [`get_repair_quote`](#check-a-repair-quote) | Read the offer or repair cost without answering |
+| [`respond_to_quote`](#answer-a-quote) | Accept or decline a reviewed sale or repair, optionally enforcing a price limit |
 | [`deposit_item`, `withdraw_item`](#bank-sell-and-repair-items) | Ask a nearby banker to store or return a named item |
 | [`sell_item`, `repair_item`](#bank-sell-and-repair-items) | Ask an NPC to buy an item or repair gear |
 | [`drop_item`, `drop_gold`](#drop-or-give-items-and-gold) | Drop one stack quantity or a gold amount at an explicit tile |
@@ -620,25 +623,46 @@ answering the NPC. For example, if you sold your last Rum and started with
 Check the signed `delta` against the expected price. Another action can also
 change your balance.
 
+## Open a merchant service
+
+[Talk to an NPC](#talk-to-an-npc) and read `get_dialog`. Pass the menu's
+`dialog.revision` and a service name to `open_merchant_service`. Optional
+`npc` checks the speaker's object ID or exact name, ignoring ASCII case.
+The tool selects a single matching menu row. It rejects duplicate entries,
+unlisted services and bulk actions such as Fix All Items.
+
+| `service` | Menu choice | Expected reply |
+| --- | --- | --- |
+| `buy` | Buy | Shop item list |
+| `sell` | Sell | Inventory items the merchant will buy |
+| `fix_item` | Fix Item | Inventory items the merchant can repair |
+| `deposit_item` | Deposit Item | Inventory picker |
+| `withdraw_item` | Withdraw Item | Stored item list |
+| `deposit_money` | Deposit Money | Amount prompt |
+| `withdraw_money` | Withdraw Money | Amount prompt |
+
+Opening a banking service leaves item selection or amount entry to a
+separate action. Wait for `merchant_service_ready` to check which service
+opened. If the NPC offers a different page or declines the request, inspect
+`get_dialog` and `get_messages` before retrying.
+
 ## Browse a shop or bank
 
-[Talk to an NPC](#talk-to-an-npc) and read `get_dialog`. Use `respond_dialog`
-to select **Buy** or **Withdraw Item** by its current choice index. The
-two services share the same [item list format](dialogs.md#select-items-across-tabs-and-pages).
-daRPC identifies the service from that choice and the NPC's reply.
-If selecting an item leads directly to a refreshed list from the same
-NPC, you can keep browsing without reopening the menu. A different NPC,
-an intervening prompt or a gap in dialog history clears that context.
-On `wrong_merchant_page`, reopen the service through `respond_dialog`.
-
-For example, if Buy is choice 2 on revision 7 for NPC 3, browse the shop
-with these calls.
+For example, on menu revision 7 with NPC 3, open Buy and find a Rum
+priced at 15 gold or less. Use the revisions returned by your client.
 
 | Tool | Example arguments |
 | --- | --- |
-| `respond_dialog` | `{"client":"42","revision":7,"action":"select","index":2}` |
-| `wait_for` | `{"client":"42","condition":"dialog_ready","npc":3,"interaction":"items"}` |
+| `open_merchant_service` | `{"client":"42","revision":7,"npc":3,"service":"buy"}` |
+| `wait_for` | `{"client":"42","condition":"merchant_service_ready","npc":3,"service":"buy"}` |
 | `get_shop_items` | `{"client":"42","name":"rum","count":10}` |
+| `wait_for` | `{"client":"42","condition":"shop_item_available","name":"Rum","max_price":15}` |
+
+Buy and Withdraw Item share the same [item list format](dialogs.md#select-items-across-tabs-and-pages).
+daRPC identifies the service from a selection through `open_merchant_service`
+or `respond_dialog` and the NPC's direct reply. A refreshed list from that
+NPC stays readable. A different NPC or a gap in dialog history clears
+the context. On `wrong_merchant_page`, reopen the service.
 
 After selecting Withdraw Item at a bank, call `get_bank_items` with
 `{"client":"42","name":"arrow"}`. Both tools read the current list without
@@ -679,19 +703,68 @@ submitted. Call `get_shop_items` again and use the new revision, indexes
 and prices for any further order. A refreshed list alone does not confirm
 that the purchase succeeded.
 
+## Review a sale or repair
+
+Open `sell` or `fix_item` and wait for the corresponding inventory picker.
+`request_item_quote` takes that page's revision and either a one-based
+inventory `slot` or a full `name`, ignoring ASCII case. Only items offered
+on this page qualify. Use a slot for duplicate names. The tool resolves
+the original dialog row and submits one selection. It never answers Yes.
+
+For example, suppose the Sell picker opens at revision 9, the item is
+in slot 5 and the confirmation arrives at revision 11.
+
+| Tool | Example arguments |
+| --- | --- |
+| `open_merchant_service` | `{"client":"42","revision":7,"service":"sell"}` |
+| `wait_for` | `{"client":"42","condition":"merchant_service_ready","service":"sell"}` |
+| `request_item_quote` | `{"client":"42","revision":9,"slot":5}` |
+| `wait_for` | `{"client":"42","condition":"sell_quote_ready"}` |
+| `get_sell_quote` | `{"client":"42"}` |
+| `respond_to_quote` | `{"client":"42","revision":11,"action":"accept","min_price":250}` |
+
+`get_sell_quote` reads the offered `price` in gold. It recognizes English
+prompts such as “I'll give you 250 coins for that. Fair enough?” with
+distinct Yes and No choices. An unrecognized page returns `sell_quote_unavailable`.
+
 ### Check a repair quote
 
-Choose **Fix Item** and the damaged inventory row through `respond_dialog`.
-Wait for the confirmation and call `get_repair_quote` with `{"client":"42"}`.
-It reads the current Yes/No page without answering it. For a 120 gold repair
-with 95 gold on hand, the result includes `"cost":120`, `"gold":95`,
-`"affordable":false` and `"shortfall":25`.
+Open `fix_item`, then call `request_item_quote` with the picker revision
+and the damaged item's name, for example
+`{"client":"42","revision":9,"name":"Dark Belt"}`. Wait for
+`repair_quote_ready` and read `get_repair_quote` with `{"client":"42"}`.
+For a 120 gold repair with 95 gold on hand, the result includes `"cost":120`,
+`"gold":95`, `"affordable":false` and `"shortfall":25`.
 
 The parser recognizes the English single-item prompt “I'll need 120 gold
-coins to fix that. Ok?” and the singular “coin” form. Other prompts return
-`repair_quote_unavailable`. Verify the item you selected before accepting.
-The confirmation can omit the item name. Use `get_dialog` and the current
-`revision` to answer it separately.
+coins to fix that. Ok?” with Yes and No choices. Other prompts return
+`repair_quote_unavailable`. Both quote readers accept singular “coin”.
+
+### Answer a quote
+
+Both readers return `revision`, `kind` (`sell` or `repair`), `npc_id`,
+`npc`, carried `gold` and the selected `item` when verified. The prompt
+itself can omit the item name. If daRPC missed the selection or the item
+changed, `item` is `null`. You can decline a recognized quote in that state.
+Request a new quote before accepting.
+
+Use `respond_to_quote` only after reviewing the item and price. Pass the
+confirmation's `revision` and one of the following actions.
+
+| Action | Example arguments |
+| --- | --- |
+| Accept a sale for at least 250 gold | `{"client":"42","revision":11,"action":"accept","min_price":250}` |
+| Accept a repair for at most 120 gold | `{"client":"42","revision":11,"action":"accept","max_price":120}` |
+| Decline either quote | `{"client":"42","revision":11,"action":"decline"}` |
+
+The limits are optional and inclusive. Use `min_price` only for a sale and
+`max_price` only for a repair. A failed limit leaves the prompt open.
+Acceptance checks a fresh observation of the character, dialog and selected
+item, including quantity and durability. Repairs also require enough gold.
+After accepting, verify the sale with `item_quantity_decreased` and
+`gold_increased` or the repair with `durability_increased` and
+`gold_decreased`. A merchant may return directly to the inventory picker.
+Use its new revision for the next request.
 
 ## Bank, sell and repair items
 
@@ -933,6 +1006,10 @@ already have advanced.
 | `field_map_opened` | A field map is open, including immediately. Returns `field_map_revision`. |
 | `dialog_opened` | An NPC dialog is open. Returns `dialog_revision`. Use `get_dialog` to read it. |
 | `dialog_ready` | A supported NPC dialog is open with no response pending. Optionally match `npc` by positive object ID or full speaker name ignoring ASCII case, and `interaction` by `message`, `choices`, `input`, `items`, `inventory`, `spells` or `skills`. Returns `npc_id`, `npc`, `interaction` and `dialog_revision`. Can match immediately. |
+| `merchant_service_ready` | A service selected through daRPC has its expected nonpending page open. Optional `service` and `npc` filters. Returns the service, speaker and `dialog_revision`. |
+| `sell_quote_ready` | The current single-item sale prompt has a recognized `price`. Optional `npc` filter. Returns the quote details and `dialog_revision`. |
+| `repair_quote_ready` | The current single-item repair prompt has a recognized `cost`, even when unaffordable. Optional `npc` filter. Returns the quote details and `dialog_revision`. |
+| `shop_item_available` | On a known Buy list, the first priced row matching the full `name` ignoring ASCII case, with optional `npc` and unit `max_price`. Skips explicit zero stock. Returns the row index, name, price, available quantity, speaker and `dialog_revision`. |
 | `dialog_closed` | No NPC dialog is open in game. Can match immediately. |
 | `dialog_changed` | Supply the nonzero NPC page `revision` you answered. Matches immediately if the page already closed or a different revision is open with no response pending. Returns `dialog_revision` for the new page or `null` on close. |
 | `bulletin_opened` | A board or mailbox session is open, including one already visible. Returns `bulletin_revision`, `view`, `section_id` and `entry_id`. |
@@ -1132,11 +1209,12 @@ a slot-specific wait, and remove a piece of gear you can equip again. Verify
 that the slot clears and the item appears in inventory. Use its new inventory
 slot to equip it again and confirm the original gear is back.
 
-To check the merchant tools, select Buy through `respond_dialog`, wait for
-`dialog_ready` with `interaction` set to `items` and compare a filtered
-`get_shop_items` page with `get_dialog`. Check `get_bank_items` at a bank
-the same way. For a repair, compare `get_repair_quote` with the prompt,
-decline and check `dialog_closed` after closing the conversation. Only
+To check the merchant tools, open `buy` through `open_merchant_service`
+and wait for `merchant_service_ready`. Compare `shop_item_available`
+with a priced row from `get_shop_items`. Check `get_bank_items` with
+`withdraw_item`. For Sell and Fix Item, request a quote, wait for it,
+compare the price with the prompt and decline through `respond_to_quote`.
+Check `dialog_closed` after closing the conversation. Only
 test `buy_item` with an approved budget. Verify the inventory increase
 and gold decrease independently. If the merchant refreshes the list,
 verify that `get_shop_items` returns the new revision without reopening Buy.

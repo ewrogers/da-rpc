@@ -38,11 +38,7 @@ pub(super) struct Ready {
 
 impl Filter {
     pub(super) fn valid(&self) -> bool {
-        match &self.npc {
-            Some(ObjectTarget::Name(name)) => !name.trim().is_empty() && name.len() <= 255,
-            Some(ObjectTarget::Id(id)) => *id != 0,
-            None => true,
-        }
+        self.npc.as_ref().is_none_or(ObjectTarget::valid_speaker)
     }
 
     pub(super) fn ready(&self, page: &DialogState) -> Option<Ready> {
@@ -62,14 +58,12 @@ impl Filter {
         if self.interaction.is_some_and(|wanted| interaction != wanted) {
             return None;
         }
-        match &self.npc {
-            Some(ObjectTarget::Id(id)) if *id != page.target.id => return None,
-            Some(ObjectTarget::Name(name))
-                if !page.speaker.name.as_deref()?.eq_ignore_ascii_case(name) =>
-            {
-                return None;
-            }
-            _ => {}
+        if self
+            .npc
+            .as_ref()
+            .is_some_and(|npc| !npc.matches_speaker(page))
+        {
+            return None;
         }
         Some(Ready {
             dialog_revision: page.revision,

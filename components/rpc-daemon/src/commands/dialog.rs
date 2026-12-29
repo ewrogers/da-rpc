@@ -19,6 +19,26 @@ pub(crate) enum ObjectTarget {
     Id(u32),
 }
 
+impl ObjectTarget {
+    pub(crate) fn valid_speaker(&self) -> bool {
+        match self {
+            Self::Name(name) => !name.trim().is_empty() && name.len() <= 255,
+            Self::Id(id) => *id != 0,
+        }
+    }
+
+    pub(crate) fn matches_speaker(&self, page: &darpc_model::DialogState) -> bool {
+        match self {
+            Self::Name(name) => page
+                .speaker
+                .name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name)),
+            Self::Id(id) => *id == page.target.id,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DialogSelectOptions {
@@ -194,22 +214,23 @@ pub(crate) async fn respond(
     respond_on(state, identity, &snapshot, revision, response).await
 }
 
-/// Keep the reviewed shop, character and price bound to the same client.
+/// Keep the reviewed merchant, character and any selected item bound to the same client.
 /// The native selection also checks the revision and quantity on execution.
-pub(crate) async fn purchase(
+pub(crate) async fn select_reviewed(
     state: &ApiState,
     identity: ClientIdentity,
     reviewed: &GameSnapshot,
     index: u16,
     quantity: u8,
-    total: u64,
+    cost: u64,
+    item: Option<&InventoryItem>,
 ) -> Result<CommandStatus, ApiError> {
     let pid = identity.pid;
     let stale = || {
         conflict(
             pid,
             "stale_dialog",
-            "Reopen the shop and check the item and price again",
+            "Read the current merchant page and check the selection again",
         )
     };
     let page = reviewed.dialog.as_ref().ok_or_else(stale)?;
@@ -220,11 +241,20 @@ pub(crate) async fn purchase(
     {
         return Err(stale());
     }
-    if u64::from(fresh.character.as_ref().ok_or_else(stale)?.gold) < total {
+    if let Some(item) = item
+        && crate::dialog::merchant::slot_item(&fresh, item.slot) != Some(item)
+    {
+        return Err(conflict(
+            pid,
+            "stale_item",
+            "The selected inventory item changed",
+        ));
+    }
+    if u64::from(fresh.character.as_ref().ok_or_else(stale)?.gold) < cost {
         return Err(conflict(
             pid,
             "insufficient_gold",
-            "The purchase exceeds carried gold",
+            "The cost exceeds carried gold",
         ));
     }
     respond_on(

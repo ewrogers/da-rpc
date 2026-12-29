@@ -8,6 +8,7 @@ mod inventory;
 mod merchant;
 mod navigation;
 mod nearby;
+mod quotes;
 mod slots;
 mod snapshot;
 mod wait;
@@ -21,7 +22,7 @@ use crate::commands::{
     ability, dialog, exchange::checked as exchange, field_map, group, interaction, legend, message,
     message_dialog, movement, player, slots::Panel, who,
 };
-use crate::dialog::ItemListSource;
+use crate::dialog::merchant::{QuoteKind, Service};
 use bulletin::{CloseBulletin, GetBulletin, NavigateBulletin, OpenBulletin};
 use catalog::{Browse, BuyItem};
 use feedback::{GetMessages, LookAt};
@@ -30,6 +31,7 @@ use inventory::{DropGold, DropItem, GiveGold, GiveItem, ItemSelector};
 use merchant::{BankItem, RepairItem, SellItem};
 use navigation::{FaceObject, SelectFieldMap, WalkToObject};
 use nearby::NearbyQuery;
+use quotes::{OpenService, RequestQuote, RespondToQuote};
 use rmcp::{
     ErrorData,
     handler::server::wrapper::Parameters,
@@ -515,10 +517,30 @@ impl Server {
         command(interaction::pick_up(&self.state, &arg.client, position).await)
     }
 
-    /// Browse the open Buy list by name. Select Buy through respond_dialog first.
+    /// Select a named service on the current merchant menu. Use interact first, then wait for merchant_service_ready.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false
+    ))]
+    async fn open_merchant_service(&self, Parameters(arg): Parameters<OpenService>) -> ToolResult {
+        command(quotes::open(&self.state, arg).await)
+    }
+
+    /// Select an offered inventory item on Sell or Fix Item. Wait for sell_quote_ready or repair_quote_ready before answering.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false
+    ))]
+    async fn request_item_quote(&self, Parameters(arg): Parameters<RequestQuote>) -> ToolResult {
+        command(quotes::request(&self.state, arg).await)
+    }
+
+    /// Browse the open Buy list by name. Use open_merchant_service first.
     #[tool(annotations(read_only_hint = true))]
     fn get_shop_items(&self, Parameters(arg): Parameters<Browse>) -> ToolResult {
-        result(catalog::browse(&self.state, arg, ItemListSource::Shop))
+        result(catalog::browse(&self.state, arg, Service::Buy))
     }
 
     /// Purchase one shop row by name and revision. Set max_price to limit the total displayed cost.
@@ -532,16 +554,32 @@ impl Server {
         command(catalog::buy(&self.state, arg).await)
     }
 
-    /// Browse stored items on the open Withdraw Item list. Select it through respond_dialog first.
+    /// Browse the open Withdraw Item list. Use open_merchant_service first.
     #[tool(annotations(read_only_hint = true))]
     fn get_bank_items(&self, Parameters(arg): Parameters<Browse>) -> ToolResult {
-        result(catalog::browse(&self.state, arg, ItemListSource::Bank))
+        result(catalog::browse(&self.state, arg, Service::WithdrawItem))
     }
 
     /// Read cost, affordability and shortfall from the open repair confirmation. Never accepts it.
     #[tool(annotations(read_only_hint = true))]
     fn get_repair_quote(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
-        result(catalog::quote(&self.state, &arg.client))
+        result(quotes::read(&self.state, &arg.client, QuoteKind::Repair))
+    }
+
+    /// Read the gold offered on the open single-item sale confirmation without accepting.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_sell_quote(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
+        result(quotes::read(&self.state, &arg.client, QuoteKind::Sell))
+    }
+
+    /// Accept or decline a reviewed sale or repair. Accepting can sell an item or spend gold.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn respond_to_quote(&self, Parameters(arg): Parameters<RespondToQuote>) -> ToolResult {
+        command(quotes::respond(&self.state, arg).await)
     }
 
     /// Ask a nearby banker to deposit an item. Check item_quantity_decreased for the result.

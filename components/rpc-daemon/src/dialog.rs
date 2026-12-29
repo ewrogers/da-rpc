@@ -3,66 +3,7 @@ use darpc_model as model;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-/// Shop and bank rows have identical wire shapes. Only a menu choice can
-/// establish the service. Selecting an item can refresh that same list.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ItemListSource {
-    Shop,
-    Bank,
-}
-
-impl ItemListSource {
-    pub(crate) fn observe(
-        source: Option<Self>,
-        previous: Option<&model::DialogState>,
-        update: &model::DialogUpdate,
-    ) -> Option<Self> {
-        use model::{DialogInteraction, DialogKind, DialogSubmission, DialogUpdate};
-
-        let previous = previous?;
-        if previous.kind != DialogKind::Merchant || previous.target.id == 0 {
-            return None;
-        }
-        match update {
-            DialogUpdate::Submitted {
-                state,
-                previous_revision,
-                submission: DialogSubmission::Select { index, quantity },
-            } if *previous_revision == previous.revision
-                && state.kind == DialogKind::Merchant
-                && !previous.response_pending
-                && state.response_pending
-                && state.target == previous.target
-                && state.interaction == previous.interaction =>
-            {
-                if let DialogInteraction::Items(rows) = &state.interaction {
-                    return source.filter(|_| valid_item_selection(rows, *index, *quantity));
-                }
-                let DialogInteraction::Choices(choices) = &state.interaction else {
-                    return None;
-                };
-                let label = choices.iter().find(|row| row.index == *index)?.text.trim();
-                if label.eq_ignore_ascii_case("Buy") {
-                    Some(Self::Shop)
-                } else if label.eq_ignore_ascii_case("Withdraw Item") {
-                    Some(Self::Bank)
-                } else {
-                    None
-                }
-            }
-            DialogUpdate::Changed(page)
-                if previous.response_pending
-                    && page.kind == DialogKind::Merchant
-                    && page.target == previous.target
-                    && !page.response_pending
-                    && matches!(page.interaction, DialogInteraction::Items(_)) =>
-            {
-                source
-            }
-            _ => None,
-        }
-    }
-}
+pub(crate) mod merchant;
 
 pub(crate) fn valid_item_selection(rows: &[model::DialogItem], index: u16, quantity: u8) -> bool {
     quantity > 0

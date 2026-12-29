@@ -2,7 +2,9 @@
 
 use super::{ApiError, ApiState, CommandStatus, dialog, snapshot};
 use crate::{
-    api::resolve_client, dialog::ItemListSource, registry::ClientIdentity,
+    api::resolve_client,
+    dialog::merchant::{MerchantContext, Service},
+    registry::ClientIdentity,
     state::ObservationMetadata,
 };
 use axum::http::StatusCode;
@@ -51,7 +53,7 @@ struct Row {
     available_quantity: Option<u8>,
 }
 
-fn invalid(pid: u32, message: &str) -> ApiError {
+pub(super) fn invalid(pid: u32, message: &str) -> ApiError {
     ApiError::new(
         StatusCode::BAD_REQUEST,
         "invalid_merchant_request",
@@ -60,11 +62,11 @@ fn invalid(pid: u32, message: &str) -> ApiError {
     )
 }
 
-fn conflict(pid: u32, code: &str, message: &str) -> ApiError {
+pub(super) fn conflict(pid: u32, code: &str, message: &str) -> ApiError {
     ApiError::new(StatusCode::CONFLICT, code, message, Some(pid))
 }
 
-fn ready(pid: u32, current: &ClientSnapshot) -> Result<&DialogState, ApiError> {
+pub(super) fn ready(pid: u32, current: &ClientSnapshot) -> Result<&DialogState, ApiError> {
     let page = current
         .dialog
         .as_ref()
@@ -80,47 +82,56 @@ fn ready(pid: u32, current: &ClientSnapshot) -> Result<&DialogState, ApiError> {
     Ok(page)
 }
 
-struct List {
-    identity: ClientIdentity,
-    snapshot: Arc<ClientSnapshot>,
-    source: Option<ItemListSource>,
+pub(super) struct Merchant {
+    pub(super) identity: ClientIdentity,
+    pub(super) snapshot: Arc<ClientSnapshot>,
+    pub(super) context: Option<MerchantContext>,
 }
 
-impl List {
-    fn resolve(state: &ApiState, client: &str) -> Result<Self, ApiError> {
+impl Merchant {
+    pub(super) fn resolve(state: &ApiState, client: &str) -> Result<Self, ApiError> {
         let registry = state.snapshot();
         let client = resolve_client(&registry, client)?;
         Ok(Self {
             identity: snapshot::connected(client)?,
             snapshot: Arc::clone(snapshot::current(client)?),
-            source: client.item_list_source,
+            context: client.merchant.clone(),
         })
     }
 
-    fn items(&self, source: ItemListSource) -> Result<(&DialogState, &[DialogItem]), ApiError> {
+    pub(super) fn page(&self, revision: NonZeroU32) -> Result<&DialogState, ApiError> {
+        let page = ready(self.identity.pid, &self.snapshot)?;
+        if page.revision != revision.get() {
+            return Err(conflict(
+                self.identity.pid,
+                "stale_dialog",
+                "Read the current merchant page again",
+            ));
+        }
+        Ok(page)
+    }
+
+    fn items(&self, source: Service) -> Result<(&DialogState, &[DialogItem]), ApiError> {
         let pid = self.identity.pid;
         let page = ready(pid, &self.snapshot)?;
-        if self.source == Some(source)
+        if self
+            .context
+            .as_ref()
+            .is_some_and(|context| context.service == source)
             && let DialogInteraction::Items(rows) = &page.interaction
         {
             return Ok((page, rows));
         }
         let message = match source {
-            ItemListSource::Shop => "Use respond_dialog to select Buy and wait for the shop list",
-            ItemListSource::Bank => {
-                "Use respond_dialog to select Withdraw Item and wait for the bank list"
-            }
+            Service::Buy => "Open Buy and wait for the shop list",
+            _ => "Open Withdraw Item and wait for the bank list",
         };
         Err(conflict(pid, "wrong_merchant_page", message))
     }
 }
 
-pub(super) fn browse(
-    state: &ApiState,
-    args: Browse,
-    source: ItemListSource,
-) -> Result<Catalog, ApiError> {
-    let list = List::resolve(state, &args.client)?;
+pub(super) fn browse(state: &ApiState, args: Browse, source: Service) -> Result<Catalog, ApiError> {
+    let list = Merchant::resolve(state, &args.client)?;
     let pid = list.identity.pid;
     if !(1..=100).contains(&args.count)
         || args
@@ -153,7 +164,7 @@ pub(super) fn browse(
         items.push(Row {
             index: row.index,
             name: row.name.clone(),
-            price: if source == ItemListSource::Shop {
+            price: if source == Service::Buy {
                 row.value
             } else {
                 None
@@ -195,9 +206,9 @@ pub(super) struct BuyItem {
 }
 
 pub(super) async fn buy(state: &ApiState, args: BuyItem) -> Result<CommandStatus, ApiError> {
-    let list = List::resolve(state, &args.client)?;
+    let list = Merchant::resolve(state, &args.client)?;
     let pid = list.identity.pid;
-    let (page, rows) = list.items(ItemListSource::Shop)?;
+    let (page, rows) = list.items(Service::Buy)?;
     if page.revision != args.revision.get() {
         return Err(conflict(
             pid,
@@ -243,7 +254,18 @@ pub(super) async fn buy(state: &ApiState, args: BuyItem) -> Result<CommandStatus
             "The total cost exceeds max_price",
         ));
     }
-    let gold = balance(pid, &list.snapshot)?;
+    let gold = list
+        .snapshot
+        .character
+        .as_ref()
+        .ok_or_else(|| {
+            conflict(
+                pid,
+                "client_state_unavailable",
+                "Carried gold is unavailable",
+            )
+        })?
+        .gold;
     if total > u64::from(gold) {
         return Err(conflict(
             pid,
@@ -251,98 +273,14 @@ pub(super) async fn buy(state: &ApiState, args: BuyItem) -> Result<CommandStatus
             "The purchase exceeds carried gold",
         ));
     }
-    dialog::purchase(
+    dialog::select_reviewed(
         state,
         list.identity,
         &list.snapshot,
         item.index,
         args.quantity,
         total,
+        None,
     )
     .await
-}
-
-fn balance(pid: u32, current: &ClientSnapshot) -> Result<u32, ApiError> {
-    current.character.as_ref().map(|c| c.gold).ok_or_else(|| {
-        conflict(
-            pid,
-            "client_state_unavailable",
-            "Carried gold is unavailable",
-        )
-    })
-}
-
-#[derive(Serialize)]
-pub(super) struct RepairQuote {
-    observation: ObservationMetadata,
-    revision: u32,
-    npc_id: u32,
-    npc: Option<String>,
-    cost: u32,
-    gold: u32,
-    affordable: bool,
-    shortfall: u32,
-}
-
-fn quoted_cost(page: &DialogState) -> Option<u32> {
-    let DialogInteraction::Choices(choices) = &page.interaction else {
-        return None;
-    };
-    if choices.len() != 2
-        || !["Yes", "No"].iter().all(|label| {
-            choices
-                .iter()
-                .any(|row| row.text.trim().eq_ignore_ascii_case(label))
-        })
-    {
-        return None;
-    }
-    // Match the complete observed confirmation. Other services also quote gold.
-    let words = page
-        .content
-        .as_deref()?
-        .split_ascii_whitespace()
-        .collect::<Vec<_>>();
-    let [
-        "I'll",
-        "need",
-        amount,
-        "gold",
-        "coins" | "coin",
-        "to",
-        "fix",
-        "that.",
-        "Ok?",
-    ] = words.as_slice()
-    else {
-        return None;
-    };
-    if !amount.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    amount.parse().ok()
-}
-
-pub(super) fn quote(state: &ApiState, client: &str) -> Result<RepairQuote, ApiError> {
-    let (identity, current) = snapshot::resolve(state, client)?;
-    let pid = identity.pid;
-    let page = ready(pid, &current)?;
-    let cost = quoted_cost(page).ok_or_else(|| {
-        conflict(
-            pid,
-            "repair_quote_unavailable",
-            "Open a single-item repair confirmation with a recognized price first",
-        )
-    })?;
-    let gold = balance(pid, &current)?;
-    Ok(RepairQuote {
-        observation: ObservationMetadata::from_model(pid, &current),
-        revision: page.revision,
-        npc_id: page.target.id,
-        npc: page.speaker.name.clone(),
-        cost,
-        gold,
-        affordable: gold >= cost,
-        shortfall: cost.saturating_sub(gold),
-    })
 }

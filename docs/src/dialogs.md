@@ -131,6 +131,10 @@ The target must be a Mundane in the current `/objects` state. This route does
 not synthesize a click. It invokes the client's normal world-object interaction
 method on the main thread.
 
+For a sale or repair, the [MCP quote tools](mcp.md#review-a-sale-or-repair)
+track the selected inventory slot from the service menu through the
+confirmation. A confirmation can show a price without naming the item.
+
 ## Answer a dialog
 
 Every dialog action includes the `revision` returned by the current dialog.

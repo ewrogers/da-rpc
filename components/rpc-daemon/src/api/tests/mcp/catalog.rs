@@ -1,3 +1,5 @@
+mod quotes;
+
 use super::{
     observations::{batch, replacement, wait_during},
     *,
@@ -36,7 +38,7 @@ fn individually(updates: Vec<StateUpdate>) -> Vec<ConnectionEvent> {
         .collect()
 }
 
-fn catalog(service: &str, rows: Vec<DialogItem>) -> (ApiState, Registry) {
+fn menu(service: &str) -> ModelClientSnapshot {
     let mut snapshot = game_snapshot();
     let root = snapshot.dialog.as_mut().unwrap();
     root.kind = ModelDialogKind::Merchant;
@@ -44,13 +46,22 @@ fn catalog(service: &str, rows: Vec<DialogItem>) -> (ApiState, Registry) {
         index: 4,
         text: service.into(),
     }]);
-    let mut pending = root.clone();
+    snapshot
+}
+
+fn catalog(service: &str, rows: Vec<DialogItem>) -> (ApiState, Registry) {
+    service_page(service, ModelDialogInteraction::Items(rows))
+}
+
+fn service_page(service: &str, interaction: ModelDialogInteraction) -> (ApiState, Registry) {
+    let snapshot = menu(service);
+    let mut pending = snapshot.dialog.clone().unwrap();
     pending.revision = 8;
     pending.response_pending = true;
     let mut page = pending.clone();
     page.revision = 9;
     page.response_pending = false;
-    page.interaction = ModelDialogInteraction::Items(rows);
+    page.interaction = interaction;
     let (state, mut registry) = state_and_registry_with_snapshot(snapshot);
     let updates = vec![
         StateUpdate::Dialog(DialogUpdate::Submitted {

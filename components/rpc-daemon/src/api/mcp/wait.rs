@@ -6,6 +6,7 @@ mod exchange;
 mod ground;
 mod group;
 mod items;
+mod merchant;
 mod online;
 mod players;
 mod refresh;
@@ -23,9 +24,11 @@ use crate::{
     commands::{
         LegendMark,
         ability::{self, AbilitySelector},
+        dialog::ObjectTarget,
         interaction::{EmoteOptions, EquipmentSlotName},
         who::UserState,
     },
+    dialog::merchant::{MerchantContext, Service},
     exchange::{ExchangeParty, ExchangeState},
     group::GroupMember,
     messages::Message,
@@ -96,6 +99,23 @@ enum Condition {
     DialogOpened {},
     /// An answerable NPC page is ready, optionally matching an NPC and interaction.
     DialogReady(dialog::Filter),
+    /// A service selected through daRPC is ready. Filter by exact NPC name or ID and service.
+    MerchantServiceReady {
+        npc: Option<ObjectTarget>,
+        service: Option<Service>,
+    },
+    /// The NPC is offering gold for one item. Does not answer the prompt.
+    SellQuoteReady { npc: Option<ObjectTarget> },
+    /// The NPC has quoted a single-item repair. Can match even if unaffordable.
+    RepairQuoteReady { npc: Option<ObjectTarget> },
+    /// A priced row on the current Buy list matches the full item name, ignoring ASCII case.
+    ShopItemAvailable {
+        npc: Option<ObjectTarget>,
+        #[schemars(length(min = 1, max = 255))]
+        name: String,
+        /// Maximum displayed price for one item, in gold.
+        max_price: Option<u32>,
+    },
     /// No NPC dialog is open. Can match immediately.
     DialogClosed {},
     /// The given NPC page closed or a different page is ready for a response.
@@ -303,6 +323,10 @@ enum Outcome {
         dialog_revision: u32,
     },
     DialogReady(dialog::Ready),
+    MerchantServiceReady(merchant::ServiceReady),
+    SellQuoteReady(merchant::QuoteReady),
+    RepairQuoteReady(merchant::QuoteReady),
+    ShopItemAvailable(merchant::AvailableItem),
     DialogClosed,
     DialogChanged {
         dialog_revision: Option<u32>,
@@ -507,7 +531,17 @@ impl Condition {
     fn validate(&self, pid: u32, initial: &ClientSnapshot) -> Result<(), ApiError> {
         let invalid =
             |message| ApiError::new(StatusCode::BAD_REQUEST, "invalid_wait", message, Some(pid));
+        if self.merchant_npc().is_some_and(|npc| !npc.valid_speaker()) {
+            return Err(invalid(
+                "Supply a positive NPC ID or nonblank speaker name up to 255 bytes",
+            ));
+        }
         match *self {
+            Self::ShopItemAvailable { ref name, .. }
+                if name.trim().is_empty() || name.len() > 255 =>
+            {
+                Err(invalid("Supply a nonblank shop item name up to 255 bytes"))
+            }
             Self::Arrived { x, y } => {
                 movement::validate_destination(pid, initial, Destination { x, y })
             }
@@ -601,6 +635,7 @@ impl Condition {
         starting_map: Option<u32>,
         previous: Option<&ClientSnapshot>,
         current: &ClientSnapshot,
+        merchant: Option<&MerchantContext>,
     ) -> Result<Option<Outcome>, ApiError> {
         if current.lifecycle != ClientLifecycle::InGame {
             return Ok(None);
@@ -627,7 +662,7 @@ impl Condition {
                 let spell = ability::learned_spell(pid, current, selector)?;
                 Ok((!spell.cooldown.active).then_some(Outcome::SpellReady { slot: spell.slot }))
             }
-            _ => Ok(self.evaluate(starting_map, previous, current)),
+            _ => Ok(self.evaluate(starting_map, previous, current, merchant)),
         }
     }
 
@@ -636,6 +671,7 @@ impl Condition {
         starting_map: Option<u32>,
         previous: Option<&ClientSnapshot>,
         current: &ClientSnapshot,
+        merchant: Option<&MerchantContext>,
     ) -> Option<Outcome> {
         let character = current.character.as_ref();
         let prior = previous
@@ -660,6 +696,10 @@ impl Condition {
             Self::DialogOpened {} => Some(Outcome::DialogOpened {
                 dialog_revision: current.dialog.as_ref()?.revision,
             }),
+            Self::MerchantServiceReady { .. }
+            | Self::SellQuoteReady { .. }
+            | Self::RepairQuoteReady { .. }
+            | Self::ShopItemAvailable { .. } => self.merchant_outcome(current, merchant),
             Self::DialogReady(ref filter) => filter
                 .ready(current.dialog.as_ref()?)
                 .map(Outcome::DialogReady),
@@ -1119,12 +1159,15 @@ async fn observe(
     identity: ClientIdentity,
     condition: &Condition,
     mut previous: Option<Arc<ClientSnapshot>>,
+    initial_merchant: Option<&MerchantContext>,
 ) -> Result<(EventObservation, Outcome), ApiError> {
     let pid = identity.pid;
     let starting_map = previous.as_deref().and_then(map_id);
     if let Some(initial) = previous.as_deref() {
         condition.validate(pid, initial)?;
-        if let Some(outcome) = condition.check(pid, starting_map, None, initial)? {
+        if let Some(outcome) =
+            condition.check(pid, starting_map, None, initial, initial_merchant)?
+        {
             return Ok((
                 EventObservation::from_snapshot(pid, identity, initial),
                 outcome,
@@ -1162,7 +1205,13 @@ async fn observe(
                 Some(pid),
             ));
         }
-        if let Some(outcome) = condition.check(pid, starting_map, previous.as_deref(), current)? {
+        if let Some(outcome) = condition.check(
+            pid,
+            starting_map,
+            previous.as_deref(),
+            current,
+            client.merchant.as_ref(),
+        )? {
             return Ok((
                 EventObservation::from_snapshot(pid, identity, current),
                 outcome,
@@ -1235,6 +1284,7 @@ pub(super) async fn run(
     } else {
         Some(Arc::clone(snapshot::current(client)?))
     };
+    let merchant = client.merchant.clone();
     drop(registry);
     // Replacement snapshots can share an event sequence. Exclude the already
     // observed page even if its publication arrives just after subscription.
@@ -1287,7 +1337,7 @@ pub(super) async fn run(
         () = context.ct.cancelled() => return Err(interrupted("Request cancelled")),
         () = tokio::time::sleep_until(deadline) => return Err(ApiError::new(
             StatusCode::GATEWAY_TIMEOUT, "wait_timeout", "Condition was not observed before the deadline", Some(pid))),
-        result = observe(changes, identity, &args.condition, initial) => result?,
+        result = observe(changes, identity, &args.condition, initial, merchant.as_ref()) => result?,
         result = event => result?,
         result = online::run(server, identity, &args.condition) => result?,
         error = server.refreshes.run(state, identity, refresh) => return Err(error),

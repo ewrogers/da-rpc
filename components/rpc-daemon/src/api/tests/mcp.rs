@@ -196,12 +196,13 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 67);
+    assert_eq!(tools.len(), 71);
     let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
     for name in [
         "get_shop_items",
         "get_bank_items",
         "get_repair_quote",
+        "get_sell_quote",
         "get_slot_layout",
         "get_snapshot",
         "get_nearby_objects",
@@ -320,6 +321,25 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
             assert!(schema["properties"].get("all").is_none());
         }
     }
+    for name in [
+        "open_merchant_service",
+        "request_item_quote",
+        "respond_to_quote",
+    ] {
+        let tool = find(name);
+        assert_eq!(tool["annotations"]["readOnlyHint"], false);
+        assert_eq!(
+            tool["annotations"]["destructiveHint"],
+            name == "respond_to_quote"
+        );
+        assert_eq!(tool["annotations"]["idempotentHint"], false);
+        assert_eq!(tool["inputSchema"]["properties"]["revision"]["minimum"], 1);
+    }
+    let service = &find("open_merchant_service")["inputSchema"]["properties"]["service"];
+    assert_eq!(service["enum"].as_array().unwrap().len(), 7);
+    let answer = &find("respond_to_quote")["inputSchema"]["properties"];
+    assert_eq!(answer["action"]["enum"], json!(["accept", "decline"]));
+    assert!(answer["max_price"].is_object() && answer["min_price"].is_object());
     let buy = find("buy_item");
     assert_eq!(buy["annotations"]["readOnlyHint"], false);
     assert_eq!(buy["annotations"]["destructiveHint"], true);
@@ -360,7 +380,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 62);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 66);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -639,10 +659,21 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     let ready = &condition("dialog_ready")["properties"];
     assert!(ready["npc"].is_object());
     assert!(ready["interaction"].is_object());
+    for name in [
+        "merchant_service_ready",
+        "sell_quote_ready",
+        "repair_quote_ready",
+        "shop_item_available",
+    ] {
+        assert!(condition(name)["properties"]["npc"].is_object());
+    }
+    assert!(condition("merchant_service_ready")["properties"]["service"].is_object());
+    assert!(condition("shop_item_available")["properties"]["max_price"].is_object());
     let quantity = condition("item_quantity");
     assert_eq!(quantity["properties"]["quantity"]["minimum"], 0);
     for input in [
         &find("use_item")["inputSchema"],
+        &find("request_item_quote")["inputSchema"],
         quantity,
         condition("item_quantity_increased"),
         condition("item_quantity_decreased"),

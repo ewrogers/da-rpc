@@ -316,6 +316,27 @@ enum Condition {
         #[serde(default = "navigation::adjacent")]
         distance: u8,
     },
+    /// Patrol accepted. Supply patrol_id for replay.
+    PatrolStarted { patrol_id: Option<NonZeroU64> },
+    /// Reached a stop before dwelling. Optional waypoint_index and lap start at one.
+    PatrolWaypointReached {
+        patrol_id: Option<NonZeroU64>,
+        waypoint_index: Option<NonZeroU8>,
+        lap: Option<NonZeroU64>,
+    },
+    /// Finished a lap, optionally by one-based lap number.
+    PatrolLapCompleted {
+        patrol_id: Option<NonZeroU64>,
+        lap: Option<NonZeroU64>,
+    },
+    /// Patrol paused between steps.
+    PatrolPaused { patrol_id: Option<NonZeroU64> },
+    /// Finished all requested laps.
+    PatrolCompleted { patrol_id: Option<NonZeroU64> },
+    /// Planning or walking failed.
+    PatrolBlocked { patrol_id: Option<NonZeroU64> },
+    /// Patrol ended for any reason.
+    PatrolStopped { patrol_id: Option<NonZeroU64> },
     /// Follow accepted, including a session already in range. Supply follow_id for replay.
     FollowStarted { follow_id: Option<NonZeroU64> },
     /// Follow ended for any reason, including cancellation. Supply follow_id for replay.
@@ -627,6 +648,13 @@ enum Outcome {
         object_id: u32,
         distance: u32,
     },
+    PatrolStarted(super::travel::patrol::Status),
+    PatrolWaypointReached(super::travel::patrol::Status),
+    PatrolLapCompleted(super::travel::patrol::Status),
+    PatrolPaused(super::travel::patrol::Status),
+    PatrolCompleted(super::travel::patrol::Status),
+    PatrolBlocked(super::travel::patrol::Status),
+    PatrolStopped(super::travel::patrol::Status),
     FollowStarted(super::travel::follow::Status),
     FollowStopped(super::travel::follow::Status),
     FollowTargetLost(super::travel::follow::Status),
@@ -1272,6 +1300,13 @@ impl Condition {
             | Self::WalkingRouteChanged { .. }
             | Self::WalkingStopped { .. }
             | Self::WalkingObstructed { .. }
+            | Self::PatrolStarted { .. }
+            | Self::PatrolWaypointReached { .. }
+            | Self::PatrolLapCompleted { .. }
+            | Self::PatrolPaused { .. }
+            | Self::PatrolCompleted { .. }
+            | Self::PatrolBlocked { .. }
+            | Self::PatrolStopped { .. }
             | Self::FollowStarted { .. }
             | Self::FollowStopped { .. }
             | Self::FollowTargetLost { .. }

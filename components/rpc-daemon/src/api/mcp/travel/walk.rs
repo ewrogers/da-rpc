@@ -23,6 +23,7 @@ const MAP_SETTLE: Duration = Duration::from_millis(750);
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub(super) enum LegKind {
     Follow { object_id: u32, target: Position },
+    Patrol,
     Walk,
     Gateway { expected: Option<Position> },
     DelayedGateway,
@@ -264,6 +265,18 @@ pub(super) async fn walk(
                 "walking_obstructed",
                 "Next step is no longer open",
             ));
+        }
+    }
+    if kind == LegKind::Patrol {
+        if super::tile::occupied(&fresh, target.tile()) != Some(false) {
+            return Err(conflict(
+                pid,
+                "patrol_tile_busy",
+                "Next patrol tile is occupied",
+            ));
+        }
+        if super::patrol::paused(server, identity) {
+            return Err(conflict(pid, "patrol_paused", "Patrol paused before step"));
         }
     }
     // A fresh snapshot replaces the connection's event boundary. It can

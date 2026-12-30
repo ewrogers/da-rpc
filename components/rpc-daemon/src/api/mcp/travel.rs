@@ -2,6 +2,7 @@
 
 pub(super) mod follow;
 mod graph;
+pub(super) mod patrol;
 pub(super) mod progress;
 mod storage;
 pub(super) mod terrain;
@@ -215,6 +216,7 @@ pub(super) struct Recorded {
 
 #[derive(Clone, Debug)]
 pub(super) enum Notice {
+    Patrol(patrol::Status),
     Follow(follow::Status),
     Recorded(Recorded),
     LegCompleted(Progress),
@@ -240,6 +242,7 @@ struct Candidate {
 }
 
 struct Active {
+    patrol: Option<patrol::Control>,
     follow: Option<(Report, follow::Status)>,
     stop: watch::Sender<bool>,
     trip: Option<Trip>,
@@ -247,6 +250,7 @@ struct Active {
 
 #[derive(Default)]
 struct Sessions {
+    patrols: VecDeque<Report>,
     follows: VecDeque<Report>,
     next: u64,
     active: BTreeMap<ClientIdentity, Active>,
@@ -314,7 +318,7 @@ impl Travel {
             return Err(conflict(
                 identity.pid,
                 "travel_busy",
-                "A follow, trip, probe or route submission is active or all travel slots are busy",
+                "A patrol, follow, trip, probe or route submission is active or all travel slots are busy",
             ));
         }
         let (tx, cancel) = watch::channel(false);
@@ -325,6 +329,7 @@ impl Travel {
             Active {
                 stop: tx,
                 trip,
+                patrol: None,
                 follow: None,
             },
         );
@@ -408,6 +413,7 @@ impl Travel {
         let recent = active
             .chain(finished)
             .chain(started)
+            .chain(sessions.patrols.iter().rev())
             .chain(sessions.follows.iter().rev())
             .find(|r| matches(r))
             .cloned();

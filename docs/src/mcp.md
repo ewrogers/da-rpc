@@ -97,6 +97,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`walk_step`](#move-and-face-an-object) | One cardinal step in the supplied `direction` |
 | [`find_nearest_object`](#find-and-follow-an-object) | Closest visible match by type, name and maximum distance |
 | [`plan_walk_to_object`](#find-and-follow-an-object) | Preview a path into range of a visible object |
+| [`plan_patrol`, `start_patrol`](#patrol-a-single-map) | Preview or start an ordered route through tiles and saved waypoints |
+| [`get_patrol_status`, `pause_patrol`](#patrol-a-single-map) | Inspect, pause or resume a patrol |
 | [`follow_object`, `get_follow_status`](#find-and-follow-an-object) | Maintain a distance on one map and inspect the session |
 | [`walk_to_object`, `face_object`](#move-and-face-an-object) | Approach or face a visible object by ID |
 | [`walk_route`](#walk-an-exact-route) | Follow an ordered sequence of tiles on one map |
@@ -107,7 +109,7 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`get_travel_status`](#check-trip-progress) | Read the active leg, remaining crossings, doorway wait or trip result |
 | [`select_field_map_destination`](#choose-a-field-map-destination) | Choose a destination on the active field map |
 | `walk_to` | Integer `x` and `y` use zero-based tiles within the current map. |
-| `stop_walking` | Cancel following, an active trip or probe and the current route. An accepted step can still finish. |
+| `stop_walking` | Cancel patrols, following, an active trip or probe and the current route. An accepted step can still finish. |
 | `get_command_status` | Numeric `command_id` for the same DLL instance |
 
 An `accepted` command is pending. Query its ID and check that `instance_id`
@@ -474,6 +476,61 @@ Confirm the walk has finished before turning, since a turn can interrupt it.
 A target on your own tile gives `same_tile`. Both actions require known
 positions for the character and object in the same observation.
 
+## Patrol a single map
+
+Use the same arguments with `plan_patrol` and `start_patrol`. This example
+visits a saved waypoint, walks to a tile, waits two seconds, then returns to
+the waypoint. It makes two round trips.
+
+```json
+{
+  "client": "42",
+  "mode": "reverse",
+  "max_laps": 2,
+  "stops": [
+    {"waypoint": "West gate"},
+    {"tile": {"x": 42, "y": 87}, "dwell_ms": 2000}
+  ]
+}
+```
+
+Supply 1 to 32 stops on the current map. Each takes exactly one saved
+waypoint name or zero-based tile and an optional dwell of 0 to 60000 ms.
+Names resolve when the request runs. Editing a waypoint later leaves a
+running patrol unchanged.
+
+| Mode | One lap through A, B and C |
+| --- | --- |
+| `once` (default) | A, B, C, then finish |
+| `loop` | A, B, C. The next lap starts at A. |
+| `reverse` | A, B, C, B, A. The next lap continues directly to B. |
+
+Repeat modes need two distinct tiles and continue until cancelled unless
+you set a positive `max_laps`. The preview returns resolved `visits` and
+planned `legs` for the first lap, including the return to A for a repeating
+loop. It uses current occupancy and avoids saved exits. Unknown gateways
+can still change maps.
+
+Starting returns a `patrol_id` before movement begins. The patrol shares the
+movement slot with following and travel. It checks each step against fresh
+occupancy and replans from the confirmed tile. If no route exists or the
+next tile becomes occupied, it retries planning up to three times at 200 ms
+intervals. A failed submitted step ends the patrol. A map change also stops
+it. The daemon never intentionally crosses a saved exit.
+
+Call `get_patrol_status` with `client` and optionally `patrol_id`. The
+`patrol` field contains the current or latest matching status, or null.
+It includes the target, one-based `waypoint_index`, `lap`, `completed_laps`,
+state and terminal reason. To pause, call `pause_patrol` with these arguments.
+
+```json
+{"client":"42","patrol_id":123,"paused":true}
+```
+
+An accepted step can finish before the pause takes effect. Wait for
+`patrol_paused` to confirm. Set `paused` to false to resume with any remaining
+dwell time. Use `stop_walking` to cancel, including while paused.
+
 ## Find and follow an object
 
 Use `find_nearest_object` to pick a target before moving. This example
@@ -513,7 +570,7 @@ character between one and three steps away, inclusive.
 
 Both bounds default to one and accept 0 through 255. The minimum cannot
 exceed the maximum. A follower can **back away** to respect the minimum.
-Start while stationary with interactions closed. Only one follow, trip,
+Start while stationary with interactions closed. Only one patrol, follow, trip,
 gateway probe or exact route submission can own the same client at a time.
 Starting a follow clears any pending gateway confirmation.
 
@@ -1619,6 +1676,13 @@ already have advanced.
 | `object_disappeared` | With `object_id`, matches when the ID is absent from a known view, including immediately. Omit it to detect a previously visible ID leaving view. Returns `object_id`. An unavailable view cannot confirm absence. |
 | `object_moved` | Required `object_id`. The same observed object changes tiles on the starting map. Returns `previous` and `current` coordinates. |
 | `object_out_of_range` | Required `object_id`, optional `distance` (default 1). Matches immediately or when visible separation exceeds that distance. Disappearance does not count. |
+| `patrol_started` | The daemon accepted the patrol. |
+| `patrol_waypoint_reached` | Reached a tile or named stop before dwelling. Optionally filter by one-based `waypoint_index` and `lap`. |
+| `patrol_lap_completed` | Finished the last dwell of a lap. Optionally filter by one-based `lap`. |
+| `patrol_paused` | The patrol has paused between steps or during a dwell. |
+| `patrol_completed` | Finished all requested laps. |
+| `patrol_blocked` | Planning or movement failed. Inspect `reason`. |
+| `patrol_stopped` | The patrol ended for any reason, including success or cancellation. |
 | `follow_started` | The daemon accepted a follow, even if already in range. |
 | `follow_stopped` | A follow ended for any reason, including cancellation. |
 | `follow_target_lost` | A follow ended because its target was no longer tracked. |
@@ -1674,6 +1738,11 @@ Client events have no replay. Use a PID before login. Each wait stays with
 the selected process and DLL instance, even when selected by name.
 
 The four follow waits return the matching [follow status](#find-and-follow-an-object).
+For patrol waits, omit `patrol_id` for the next matching event or supply it
+to include the latest matching milestone. The daemon retains the last 256
+patrol events across clients until restart. Use `get_patrol_status` for
+current state because a replayed pause can predate a resume.
+
 Omit `follow_id` for the next matching event or supply it to include an
 active start or recent matching result. The daemon retains the last 64
 completed sessions across clients. Records are scoped to a client instance

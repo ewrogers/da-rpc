@@ -42,6 +42,13 @@ pub(super) async fn run(
     condition: &Condition,
 ) -> Result<(EventObservation, Outcome), ApiError> {
     let id = match condition {
+        Condition::PatrolStarted { patrol_id, .. }
+        | Condition::PatrolWaypointReached { patrol_id, .. }
+        | Condition::PatrolLapCompleted { patrol_id, .. }
+        | Condition::PatrolPaused { patrol_id, .. }
+        | Condition::PatrolCompleted { patrol_id, .. }
+        | Condition::PatrolBlocked { patrol_id, .. }
+        | Condition::PatrolStopped { patrol_id, .. } => *patrol_id,
         Condition::FollowStarted { follow_id }
         | Condition::FollowStopped { follow_id }
         | Condition::FollowBlocked { follow_id }
@@ -59,6 +66,47 @@ pub(super) async fn run(
             return false;
         }
         let actual = match (condition, &report.notice) {
+            (Condition::PatrolStarted { .. }, Notice::Patrol(s)) if s.state == "started" => {
+                s.patrol_id
+            }
+            (
+                Condition::PatrolWaypointReached {
+                    waypoint_index,
+                    lap,
+                    ..
+                },
+                Notice::Patrol(s),
+            ) if s.state == "waypoint_reached"
+                && waypoint_index.is_none_or(|i| usize::from(i.get()) == s.waypoint_index)
+                && lap.is_none_or(|l| l.get() == s.lap) =>
+            {
+                s.patrol_id
+            }
+            (Condition::PatrolLapCompleted { lap, .. }, Notice::Patrol(s))
+                if s.state == "lap_completed" && lap.is_none_or(|l| l.get() == s.lap) =>
+            {
+                s.patrol_id
+            }
+            (Condition::PatrolPaused { .. }, Notice::Patrol(s)) if s.state == "paused" => {
+                s.patrol_id
+            }
+            (Condition::PatrolCompleted { .. }, Notice::Patrol(s)) if s.state == "completed" => {
+                s.patrol_id
+            }
+            (Condition::PatrolBlocked { .. }, Notice::Patrol(s)) if s.state == "blocked" => {
+                s.patrol_id
+            }
+            (Condition::PatrolStopped { .. }, Notice::Patrol(s)) if s.terminal() => s.patrol_id,
+            (
+                Condition::PatrolStarted { .. }
+                | Condition::PatrolWaypointReached { .. }
+                | Condition::PatrolLapCompleted { .. }
+                | Condition::PatrolPaused { .. }
+                | Condition::PatrolCompleted { .. }
+                | Condition::PatrolBlocked { .. }
+                | Condition::PatrolStopped { .. },
+                _,
+            ) => return false,
             (Condition::FollowStarted { .. }, Notice::Follow(s)) if s.reason.is_none() => {
                 s.follow_id
             }
@@ -109,6 +157,16 @@ pub(super) async fn run(
             continue;
         }
         let outcome = match report.notice {
+            Notice::Patrol(s) => match condition {
+                Condition::PatrolStarted { .. } => Outcome::PatrolStarted(s),
+                Condition::PatrolWaypointReached { .. } => Outcome::PatrolWaypointReached(s),
+                Condition::PatrolLapCompleted { .. } => Outcome::PatrolLapCompleted(s),
+                Condition::PatrolPaused { .. } => Outcome::PatrolPaused(s),
+                Condition::PatrolCompleted { .. } => Outcome::PatrolCompleted(s),
+                Condition::PatrolBlocked { .. } => Outcome::PatrolBlocked(s),
+                Condition::PatrolStopped { .. } => Outcome::PatrolStopped(s),
+                _ => continue,
+            },
             Notice::Follow(s) => match condition {
                 Condition::FollowStarted { .. } => Outcome::FollowStarted(s),
                 Condition::FollowStopped { .. } => Outcome::FollowStopped(s),

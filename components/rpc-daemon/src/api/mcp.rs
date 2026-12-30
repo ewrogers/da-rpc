@@ -52,7 +52,7 @@ use slots::{GetSlotLayout, Swap};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use travel::{
-    DeleteMapExit, MapQuery, RecordMapExit, TravelTarget, WalkRoute, follow,
+    DeleteMapExit, MapQuery, RecordMapExit, TravelTarget, WalkRoute, follow, patrol,
     progress::{self, GetTravelStatus},
     terrain,
     waypoint::{self, GetWaypoints, NamedWaypoint},
@@ -1046,6 +1046,30 @@ impl Server {
         result(follow::plan(self, q).await)
     }
 
+    /// Preview one patrol cycle through tiles or saved waypoints without moving.
+    #[tool(annotations(read_only_hint = true))]
+    async fn plan_patrol(&self, Parameters(q): Parameters<patrol::Route>) -> ToolResult {
+        result(patrol::plan(self, q).await)
+    }
+
+    /// Start a single-map patrol. Use stop_walking to cancel.
+    #[tool(annotations(read_only_hint = false, idempotent_hint = false))]
+    async fn start_patrol(&self, Parameters(q): Parameters<patrol::Route>) -> ToolResult {
+        result(patrol::start(self, q).await)
+    }
+
+    /// Read the current or most recent patrol, optionally by patrol_id.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_patrol_status(&self, Parameters(q): Parameters<patrol::Query>) -> ToolResult {
+        result(patrol::status(self, q))
+    }
+
+    /// Set paused to true to pause after the current step or false to resume.
+    #[tool(annotations(read_only_hint = false, idempotent_hint = true))]
+    async fn pause_patrol(&self, Parameters(q): Parameters<patrol::Pause>) -> ToolResult {
+        result(patrol::pause(self, q))
+    }
+
     /// Follow a visible object on this map until cancelled, lost or blocked. Use stop_walking to cancel.
     #[tool(annotations(read_only_hint = false, idempotent_hint = false))]
     async fn follow_object(&self, Parameters(q): Parameters<follow::Follow>) -> ToolResult {
@@ -1220,7 +1244,7 @@ impl Server {
         command(movement::start_walk(&self.state, &arg.client, walk).await)
     }
 
-    /// Cancel following, active travel and the current route. An accepted step may still complete.
+    /// Cancel patrols, following, active travel and the current route. An accepted step may still complete.
     #[tool(annotations(read_only_hint = false))]
     async fn stop_walking(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
         let (_, identity, _) = match commands::action_client(&self.state, &arg.client) {

@@ -970,3 +970,4 @@ async fn arrival_waits_share_a_fresh_read_when_the_final_tile_event_is_missing()
         assert_eq!(data["x"], 12);
     }
 }
+mod patrol;

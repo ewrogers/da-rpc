@@ -1,8 +1,10 @@
 pub(crate) mod combat;
+mod gains;
 use crate::{dialog::merchant::MerchantContext, state::prior_character};
 use combat::Combat;
 use darpc_model::{ClientSnapshot as GameSnapshot, StateEvent, WorldObject};
 use darpc_protocol::{Architecture, Hello};
+pub(crate) use gains::Gains;
 use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -107,6 +109,7 @@ enum TargetStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ClientRecord {
+    gains: Gains,
     combat: Arc<Combat>,
     hello: Hello,
     selected_version: u16,
@@ -167,6 +170,7 @@ pub(crate) enum ClientSnapshotStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ClientSnapshot {
+    pub(crate) gains: Gains,
     pub(crate) combat: Arc<Combat>,
     pub(crate) pid: u32,
     pub(crate) status: ClientSnapshotStatus,
@@ -236,6 +240,11 @@ impl Registry {
                 let baseline = previous
                     .as_deref()
                     .filter(|_| record.snapshot_reason.is_none());
+                record.gains.refresh(
+                    previous.as_deref(),
+                    &snapshot,
+                    record.snapshot_reason.is_some(),
+                );
                 Combat::refresh(&mut record.combat, baseline, &snapshot);
                 let current = Arc::from(snapshot);
                 record.snapshot = Some(Arc::clone(&current));
@@ -290,6 +299,7 @@ impl Registry {
                     };
                 }
                 let mut next = current.as_ref().clone();
+                let mut gains = record.gains.clone();
                 let mut combat = record.combat.clone();
                 let mut merchant = record.merchant.clone();
                 let mut committed = Vec::with_capacity(events.len());
@@ -298,6 +308,7 @@ impl Registry {
                     if let darpc_model::StateUpdate::Dialog(update) = &state_event.update {
                         merchant = MerchantContext::observe(merchant, &next, update);
                     }
+                    let before = next.character.as_ref().map(gains::Counters::from);
                     if let Err(error) = next.apply_event(state_event.clone()) {
                         let reason = format!("event reduction failed: {error}");
                         record.snapshot_reason = Some(reason.clone());
@@ -307,9 +318,15 @@ impl Registry {
                             reason,
                         };
                     }
+                    if matches!(state_event.update, darpc_model::StateUpdate::Lifecycle(_)) {
+                        gains = Gains::default();
+                    } else if let (Some(before), Some(after)) = (before, next.character.as_ref()) {
+                        gains.update(before, after);
+                    }
                     Combat::observe(&mut combat, &next, state_event, &replaced_players);
                     committed.push(replaced_players);
                 }
+                record.gains = gains;
                 record.combat = combat;
                 record.merchant = merchant.filter(|context| {
                     next.dialog.is_some()
@@ -363,6 +380,7 @@ impl Registry {
                         hello: *hello,
                         selected_version: *selected_version,
                         snapshot: None,
+                        gains: Gains::default(),
                         combat: Arc::default(),
                         merchant: None,
                         snapshot_reason: None,
@@ -445,6 +463,7 @@ impl Registry {
                     identity,
                     hello: record.map(|record| record.hello),
                     selected_version: record.map(|record| record.selected_version),
+                    gains: record.map(|r| r.gains.clone()).unwrap_or_default(),
                     combat: record.map(|r| r.combat.clone()).unwrap_or_default(),
                     game_snapshot: record.and_then(|record| record.snapshot.clone()),
                     merchant: record.and_then(|record| record.merchant.clone()),

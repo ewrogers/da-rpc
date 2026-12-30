@@ -71,6 +71,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`drop_item`, `drop_gold`](#drop-or-give-items-and-gold) | Drop one stack quantity or a gold amount at an explicit tile |
 | [`give_item`, `give_gold`](#drop-or-give-items-and-gold) | Give an item or gold to a visible player, monster or NPC |
 | `get_skills`, `get_spells`, `get_active_effects` | [Skills](skills.md), [spells](spells.md) or [effects](effects.md) |
+| [`get_progression`, `get_ability_progress`](#track-character-progress) | Read character progression and learned levels |
+| [`start_session`, `get_session_stats`](#track-character-progress) | Measure gains and hourly rates from a character baseline |
 | [`get_ready_abilities`, `find_targets`, `check_spell_target`, `get_cast_status`](#check-abilities-and-targets) | Inspect cooldowns, visible actors, spell arguments and casting progress |
 | [`use_skill`, `cast_spell`](#use-skills-and-cast-spells) | Activate a learned ability by name or slot |
 | [`get_messages`](#read-game-messages) | Recent system feedback or selected chat channels |
@@ -1108,6 +1110,46 @@ to two seconds for the result. On `look_timeout` or an interrupted wait,
 check the returned `command` with `get_command_status`. A late reply may
 still be pending. Avoid automatically repeating the request.
 
+## Track character progress
+
+| Tool | Example arguments |
+| --- | --- |
+| `get_progression` | `{"client":"42"}` |
+| `get_ability_progress` | `{"client":"42","kind":"spell","name":"Mist"}` |
+| `start_session` | `{"client":"42"}` |
+| `get_session_stats` | `{"client":"42"}` |
+
+`get_progression` returns level, ability level, experience (EXP), ability
+points (AP), and remaining points to each next level. Unknown values are null.
+`get_ability_progress` lists skill and spell slots, names, levels and maximum
+levels. The client supplies no fractional training meter. Both filters are
+optional. Choose `skill` or `spell` with `kind`. The exact `name` filter
+ignores ASCII case. An unavailable or excluded book is null. An observed
+book with no matches is an empty array.
+
+Call `start_session` before training. It returns the same fields as
+`get_session_stats`. All MCP callers share one in-memory baseline per
+connected character. Repeating the call preserves that baseline unless
+you pass `reset: true`. A daemon restart, reconnect, change of character,
+world replacement or departure from the game ends tracking. Start again
+if you receive `session_not_started`.
+
+The report includes the start time in Unix milliseconds, elapsed milliseconds,
+starting and current character and ability levels, and improvements to skills
+and spells. Training comparisons follow unique names across slot moves.
+They skip unnamed, ambiguous and newly learned entries.
+
+For EXP, AP and carried gold, `gained` sums observed positive changes, even
+within one batch. `net` subtracts the starting balance from the current
+balance. For example, gaining 10 gold and spending 15 reports 10 gained
+and a net change of -5. Both have hourly rates over the full elapsed time.
+Rates are null at zero elapsed milliseconds. AP statistics require known
+starting and current AP. A counter decrease, including at a level transition,
+adds nothing to gains. The daemon never guesses a rollover amount or credits
+a specific kill. A replacement snapshot after missed events increments
+`observation_gaps`. Its balance affects net change, but the skipped interval
+contributes no gains.
+
 ## Check abilities and targets
 
 These four tools read one committed observation and take no game action.
@@ -1887,6 +1929,10 @@ already have advanced.
 | `object_in_range` | Supply `object_id` and optionally `distance` (default 1). Matches immediately or when either position changes into range. Returns `object_id` and actual `distance`. Leaving the starting map fails with `map_changed`. |
 | `effect_applied` | With `icon`, matches when that effect is active. Omit it to wait for a newly active icon. Returns `icon`. |
 | `effect_removed` | With `icon`, matches as soon as the icon is absent from a known effect list, including immediately. Omit it to wait for an observed icon to disappear. Returns `icon`. |
+| `experience_gained`, `ability_points_gained` | Sum observed positive changes since the wait began. Optional `amount` is a positive integer, default 1. Returns `gained` and the current counter. No session is required. |
+| `experience_at_least`, `ability_points_at_least` | Match immediately when the known current total reaches or exceeds `threshold`. |
+| `level_up`, `ability_level_up` | Wait for the character level or ability level to increase. Return `previous_level` and `level`. |
+| `skill_level_up`, `spell_level_up` | Wait for a uniquely named learned ability to increase in level. Optional exact `name` ignores ASCII case. Returns kind, name, current slot and both levels. |
 | `ability_ready` | Supply `kind` (`skill` or `spell`) and either `name` or `slot`. Returns kind and slot when off cooldown. |
 | `target_available` | Returns the nearest matching actor using the optional `find_targets` filters except `limit`. |
 | `target_in_range`, `target_out_of_range` | Supply `object_id` and optionally `distance` (default 1). Matches a visible player or monster other than self at or within the limit, or strictly beyond it, respectively. Losing sight of an actor satisfies neither wait. |

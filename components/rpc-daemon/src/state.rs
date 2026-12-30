@@ -288,14 +288,7 @@ impl CharacterStatus {
             gold: value.gold,
             weight: value.weight,
             max_weight: value.max_weight,
-            progression: CharacterProgression {
-                level: value.progression.level,
-                ability_level: value.progression.ability_level,
-                experience: value.progression.experience,
-                ability_points: value.progression.ability_points,
-                experience_to_next_level: value.progression.experience_to_next_level,
-                ability_to_next_level: value.progression.ability_to_next_level,
-            },
+            progression: value.progression.into(),
             stats: CharacterStats {
                 stat_points: value.stats.stat_points,
                 strength: value.stats.strength,
@@ -465,3 +458,16 @@ pub(crate) use collections::{
 pub(crate) use objects::{
     Direction, PlayerIdentity, PlayerVisual, WorldObject, WorldObjectKind, WorldObjects,
 };
+
+impl From<darpc_model::CharacterProgression> for CharacterProgression {
+    fn from(value: darpc_model::CharacterProgression) -> Self {
+        Self {
+            level: value.level,
+            ability_level: value.ability_level,
+            experience: value.experience,
+            ability_points: value.ability_points,
+            experience_to_next_level: value.experience_to_next_level,
+            ability_to_next_level: value.ability_to_next_level,
+        }
+    }
+}

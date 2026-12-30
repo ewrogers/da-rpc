@@ -20,6 +20,7 @@ mod merchant;
 mod navigation;
 mod nearby;
 mod observations;
+mod progression;
 mod slots;
 mod social;
 mod transfers;
@@ -198,7 +199,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 111);
+    assert_eq!(tools.len(), 115);
     for old in [
         "interact",
         "dismiss_dialog",
@@ -239,6 +240,9 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_slot_layout",
         "get_snapshot",
         "get_object",
+        "get_progression",
+        "get_ability_progress",
+        "get_session_stats",
         "get_ready_abilities",
         "find_targets",
         "check_spell_target",
@@ -263,6 +267,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "record_route",
         "save_route",
         "delete_route",
+        "start_session",
         "start_patrol",
         "pause_patrol",
         "follow_object",
@@ -482,7 +487,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         json!(["y"])
     );
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 121);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 129);
     for old in [
         "emoted",
         "pickup_failed",
@@ -515,6 +520,14 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(condition(name)["properties"]["follow_id"]["minimum"], 1);
     }
     for name in [
+        "experience_gained",
+        "experience_at_least",
+        "ability_points_gained",
+        "ability_points_at_least",
+        "level_up",
+        "ability_level_up",
+        "skill_level_up",
+        "spell_level_up",
         "ability_ready",
         "target_available",
         "cast_started",

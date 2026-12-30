@@ -62,12 +62,8 @@ use std::{
 use tokio::{sync::broadcast, time::Instant};
 
 const MAX_TIMEOUT_MS: u32 = 60_000;
-#[derive(Clone, Copy, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum AbilityKind {
-    Skill,
-    Spell,
-}
+use super::progression::{self, AbilityKind, Books, Improvement};
+use crate::registry::Gains;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ReadySelector {
@@ -109,6 +105,22 @@ struct ItemQuantity {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "condition", rename_all = "snake_case", deny_unknown_fields)]
 enum Condition {
+    /// Accumulate positive EXP changes after subscribing. Defaults to one point.
+    ExperienceGained { amount: Option<NonZeroU64> },
+    /// Accumulate positive AP changes after subscribing. Defaults to one point.
+    AbilityPointsGained { amount: Option<NonZeroU64> },
+    /// Current EXP meets this inclusive threshold.
+    ExperienceAtLeast { threshold: u32 },
+    /// Current known AP meets this inclusive threshold.
+    AbilityPointsAtLeast { threshold: u32 },
+    /// Character level increases.
+    LevelUp {},
+    /// Character ability level increases.
+    AbilityLevelUp {},
+    /// A learned skill increases in level. Optional exact name ignores ASCII case.
+    SkillLevelUp { name: Option<String> },
+    /// A learned spell increases in level. Optional exact name ignores ASCII case.
+    SpellLevelUp { name: Option<String> },
     /// A learned ability is off cooldown. Choose skill or spell and a name or slot.
     AbilityReady(ReadySelector),
     /// Nearest visible player or monster matching the find_targets filters.
@@ -508,6 +520,30 @@ impl GoldChange {
 #[derive(Serialize)]
 #[serde(tag = "condition", rename_all = "snake_case")]
 enum Outcome {
+    ExperienceGained {
+        gained: u64,
+        experience: u32,
+    },
+    AbilityPointsGained {
+        gained: u64,
+        ability_points: u32,
+    },
+    ExperienceAtLeast {
+        experience: u32,
+    },
+    AbilityPointsAtLeast {
+        ability_points: u32,
+    },
+    LevelUp {
+        previous_level: u8,
+        level: u8,
+    },
+    AbilityLevelUp {
+        previous_level: u8,
+        level: u8,
+    },
+    SkillLevelUp(Improvement),
+    SpellLevelUp(Improvement),
     AbilityReady {
         kind: AbilityKind,
         slot: u8,
@@ -1042,6 +1078,11 @@ impl Condition {
                 "The requested bulletin view cannot have the supplied section or entry ID",
             )),
             Self::EmoteRequested(ref filter) => filter.selected_code().map(|_| ()).map_err(invalid),
+            Self::SkillLevelUp { ref name } | Self::SpellLevelUp { ref name }
+                if !progression::valid_name(name.as_deref()) =>
+            {
+                Err(invalid("Invalid learned ability name"))
+            }
             Self::TargetAvailable(ref filter) if !filter.valid() => {
                 Err(invalid("Invalid target types or health percentage"))
             }
@@ -1301,6 +1342,57 @@ impl Condition {
                 .changed(prior_character(previous, current), character?)
                 .filter(|change| change.delta < 0)
                 .map(Outcome::ItemQuantityDecreased),
+            Self::ExperienceAtLeast { threshold } => {
+                let experience = character?.progression.experience;
+                (experience >= threshold).then_some(Outcome::ExperienceAtLeast { experience })
+            }
+            Self::AbilityPointsAtLeast { threshold } => {
+                let ability_points = character?.progression.ability_points?;
+                (ability_points >= threshold)
+                    .then_some(Outcome::AbilityPointsAtLeast { ability_points })
+            }
+            Self::LevelUp {} | Self::AbilityLevelUp {} => {
+                let old = prior_character(previous, current)?.progression;
+                let new = character?.progression;
+                if matches!(self, Self::LevelUp {}) {
+                    (new.level > old.level).then_some(Outcome::LevelUp {
+                        previous_level: old.level,
+                        level: new.level,
+                    })
+                } else {
+                    (new.ability_level > old.ability_level).then_some(Outcome::AbilityLevelUp {
+                        previous_level: old.ability_level,
+                        level: new.ability_level,
+                    })
+                }
+            }
+            Self::SkillLevelUp { ref name } | Self::SpellLevelUp { ref name } => {
+                let skill = matches!(self, Self::SkillLevelUp { .. });
+                let kind = if skill {
+                    AbilityKind::Skill
+                } else {
+                    AbilityKind::Spell
+                };
+                let old = prior_character(previous, current)?;
+                if (skill && old.skillbook == character?.skillbook)
+                    || (!skill && old.spellbook == character?.spellbook)
+                {
+                    return None;
+                }
+                let books = |c: &darpc_model::CharacterSnapshot| {
+                    Books::read(c, Some(kind), name.as_deref())
+                };
+                let change = books(character?)
+                    .improvements(&books(old))
+                    .into_iter()
+                    .next()?;
+                Some(if skill {
+                    Outcome::SkillLevelUp(change)
+                } else {
+                    Outcome::SpellLevelUp(change)
+                })
+            }
+            Self::ExperienceGained { .. } | Self::AbilityPointsGained { .. } => None,
             Self::GoldAtLeast { threshold } => {
                 let gold = character?.gold;
                 (gold >= threshold).then_some(Outcome::GoldAtLeast { gold })
@@ -1840,7 +1932,7 @@ async fn observe(
     condition: &Condition,
     mut previous: Option<Arc<ClientSnapshot>>,
     initial_merchant: Option<&MerchantContext>,
-    initial_combat: &Combat,
+    (initial_combat, initial_gains): (&Combat, &Gains),
 ) -> Result<(EventObservation, Outcome), ApiError> {
     let pid = identity.pid;
     let resolved;
@@ -1931,6 +2023,30 @@ async fn observe(
                 "The client left the destination map",
                 Some(pid),
             ));
+        }
+        if matches!(
+            condition,
+            Condition::ExperienceGained { .. }
+                | Condition::AbilityPointsGained { .. }
+                | Condition::LevelUp {}
+                | Condition::AbilityLevelUp {}
+                | Condition::SkillLevelUp { .. }
+                | Condition::SpellLevelUp { .. }
+        ) {
+            if !initial_gains.same_epoch(&client.gains) {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "character_changed",
+                    "The starting character is no longer current",
+                    Some(pid),
+                ));
+            }
+            if let Some(outcome) = gain(condition, current, initial_gains, &client.gains) {
+                return Ok((
+                    EventObservation::from_snapshot(pid, identity, current),
+                    outcome,
+                ));
+            }
         }
         if let Some(outcome) = combat::observed(condition, current, &client.combat) {
             return Ok((
@@ -2027,6 +2143,7 @@ pub(super) async fn run(
         Some(Arc::clone(snapshot::current(client)?))
     };
     let merchant = client.merchant.clone();
+    let gains = client.gains.clone();
     let combat = client.combat.clone();
     drop(registry);
     // Replacement snapshots can share an event sequence. Exclude the already
@@ -2080,7 +2197,7 @@ pub(super) async fn run(
         () = context.ct.cancelled() => return Err(interrupted("Request cancelled")),
         () = tokio::time::sleep_until(deadline) => return Err(ApiError::new(
             StatusCode::GATEWAY_TIMEOUT, "wait_timeout", "Condition was not observed before the deadline", Some(pid))),
-        result = observe(server, changes, identity, &args.condition, initial, merchant.as_ref(),&combat) => result?,
+        result = observe(server, changes, identity, &args.condition, initial, merchant.as_ref(),(&combat,&gains)) => result?,
         result = event => result?,
         result = online::run(server, identity, &args.condition) => result?,
         result = travel::run(server, identity, &args.condition) => result?,
@@ -2092,4 +2209,30 @@ pub(super) async fn run(
         elapsed_ms: start.elapsed().as_millis(),
         outcome,
     })
+}
+
+fn gain(
+    condition: &Condition,
+    game: &ClientSnapshot,
+    start: &Gains,
+    current: &Gains,
+) -> Option<Outcome> {
+    let p = game.character.as_ref()?.progression;
+    match condition {
+        Condition::ExperienceGained { amount } => {
+            let gained = current.experience - start.experience;
+            (gained >= amount.map_or(1, NonZeroU64::get)).then_some(Outcome::ExperienceGained {
+                gained,
+                experience: p.experience,
+            })
+        }
+        Condition::AbilityPointsGained { amount } => {
+            let gained = current.ability_points - start.ability_points;
+            (gained >= amount.map_or(1, NonZeroU64::get)).then_some(Outcome::AbilityPointsGained {
+                gained,
+                ability_points: p.ability_points?,
+            })
+        }
+        _ => None,
+    }
 }

@@ -11,6 +11,7 @@ mod inventory;
 mod merchant;
 mod navigation;
 mod nearby;
+mod progression;
 mod quotes;
 mod slots;
 mod snapshot;
@@ -77,6 +78,7 @@ pub(super) fn service(
     let wait_slots = Arc::new(Semaphore::new(32));
     let refreshes = wait::Refreshes::default();
     let who_samples = super::ClientLocks::default();
+    let sessions = progression::Sessions::default();
     let travel = travel::Travel::default();
     StreamableHttpService::new(
         move || {
@@ -87,6 +89,7 @@ pub(super) fn service(
                 wait_slots: Arc::clone(&wait_slots),
                 refreshes: refreshes.clone(),
                 who_samples: who_samples.clone(),
+                sessions: sessions.clone(),
                 travel: travel.clone(),
             })
         },
@@ -103,6 +106,7 @@ pub(super) struct Server {
     wait_slots: Arc<Semaphore>,
     refreshes: wait::Refreshes,
     who_samples: super::ClientLocks<Option<wait::WhoSample>>,
+    sessions: progression::Sessions,
     travel: travel::Travel,
 }
 
@@ -761,6 +765,30 @@ impl Server {
     #[tool(annotations(read_only_hint = true))]
     fn find_targets(&self, Parameters(arg): Parameters<combat::Find>) -> ToolResult {
         result(combat::find(&self.state, arg))
+    }
+
+    /// Read level, ability level, experience, ability points and remaining points.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_progression(&self, Parameters(q): Parameters<Client>) -> ToolResult {
+        result(progression::read(&self.state, &q.client))
+    }
+
+    /// Read learned skill and spell levels, optionally by kind and exact name.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_ability_progress(&self, Parameters(q): Parameters<progression::Query>) -> ToolResult {
+        result(progression::abilities(&self.state, q))
+    }
+
+    /// Start a character tracking session. Reuse its baseline unless reset is true.
+    #[tool(annotations(read_only_hint = false))]
+    fn start_session(&self, Parameters(q): Parameters<progression::Start>) -> ToolResult {
+        result(self.sessions.start(&self.state, q))
+    }
+
+    /// Read elapsed time, observed gains, net changes, hourly rates and training improvements.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_session_stats(&self, Parameters(q): Parameters<Client>) -> ToolResult {
+        result(self.sessions.stats(&self.state, &q.client))
     }
 
     /// Read the current skillbook.

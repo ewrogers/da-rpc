@@ -150,16 +150,7 @@ pub(super) fn lowest(state: &ApiState, q: Lowest) -> Result<Reading, ApiError> {
         .objects()?
         .iter()
         .filter_map(|o| {
-            let kind = WorldObjectKind::from(o);
-            if Some(o.id()) == own
-                || !types.iter().any(|t| {
-                    matches!(
-                        (t, kind),
-                        (Actor::Player, WorldObjectKind::Player)
-                            | (Actor::Monster, WorldObjectKind::Monster)
-                    )
-                })
-            {
+            if Some(o.id()) == own || !types.iter().any(|t| t.matches(o)) {
                 return None;
             }
             let h = v.combat.health.get(&o.id())?;
@@ -219,4 +210,145 @@ pub(super) fn group(state: &ApiState, client: &str) -> Result<Group, ApiError> {
         observation: ObservationMetadata::from_model(v.pid, &v.game),
         members: members(&v.game, &v.combat),
     })
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Find {
+    client: String,
+    #[serde(flatten)]
+    filter: TargetFilter,
+    #[schemars(range(min = 1, max = 100))]
+    limit: Option<u8>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TargetFilter {
+    #[schemars(length(min = 1, max = 2))]
+    types: Option<Vec<Actor>>,
+    max_distance: Option<u32>,
+    direction: Option<movement::ActionDirection>,
+    #[schemars(range(max = 100))]
+    health_below: Option<u8>,
+    #[schemars(range(max = 100))]
+    health_above: Option<u8>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Target {
+    object: NearbyObject,
+    distance: u32,
+    direction: Option<movement::ActionDirection>,
+    health: Option<Health>,
+}
+
+impl TargetFilter {
+    pub(super) fn valid(&self) -> bool {
+        self.types
+            .as_ref()
+            .is_none_or(|t| (1..=2).contains(&t.len()))
+            && self.health_below.is_none_or(|v| v <= 100)
+            && self.health_above.is_none_or(|v| v <= 100)
+    }
+
+    pub(super) fn matches<'a>(
+        &'a self,
+        game: &'a ClientSnapshot,
+        data: &'a Combat,
+    ) -> impl Iterator<Item = ((u32, u32), Target)> + 'a {
+        let own = game.character.as_ref().and_then(|c| c.id);
+        let types = self
+            .types
+            .as_deref()
+            .unwrap_or(&[Actor::Player, Actor::Monster]);
+        game.objects.iter().flatten().filter_map(move |o| {
+            if Some(o.id()) == own || !types.iter().any(|t| t.matches(o)) {
+                return None;
+            }
+            let map = game.character.as_ref()?.location.as_ref()?;
+            let d = distance(game, o)?;
+            let direction = super::navigation::bearing((map.x?, map.y?), o.position());
+            let health = data.health.get(&o.id()).copied();
+            if self.max_distance.is_some_and(|max| d > max)
+                || self.direction.is_some_and(|dir| Some(dir) != direction)
+                || self
+                    .health_below
+                    .is_some_and(|v| health.is_none_or(|h| h.health_percent >= v))
+                || self
+                    .health_above
+                    .is_some_and(|v| health.is_none_or(|h| h.health_percent <= v))
+            {
+                return None;
+            }
+            Some((
+                (d, o.id()),
+                Target {
+                    object: NearbyObject::project(o, Detail::Compact),
+                    distance: d,
+                    direction,
+                    health,
+                },
+            ))
+        })
+    }
+}
+
+impl Actor {
+    fn matches(&self, o: &WorldObject) -> bool {
+        matches!(
+            (self, WorldObjectKind::from(o)),
+            (Self::Player, WorldObjectKind::Player) | (Self::Monster, WorldObjectKind::Monster)
+        )
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct Targets {
+    observation: ObservationMetadata,
+    targets: Vec<Target>,
+}
+
+pub(super) fn find(state: &ApiState, q: Find) -> Result<Targets, ApiError> {
+    let limit = q.limit.unwrap_or(20);
+    if !(1..=100).contains(&limit) || !q.filter.valid() {
+        return Err(invalid_object_query(
+            "Supply one or two types, health percentages from 0 to 100 and limit from 1 to 100",
+        ));
+    }
+    let v = View::read(state, &q.client)?;
+    v.objects()?;
+    let mut rows: Vec<_> = q.filter.matches(&v.game, &v.combat).collect();
+    rows.sort_unstable_by_key(|r| r.0);
+    Ok(Targets {
+        observation: ObservationMetadata::from_model(v.pid, &v.game),
+        targets: rows.into_iter().take(limit.into()).map(|r| r.1).collect(),
+    })
+}
+
+#[derive(Serialize)]
+pub(super) struct CastStatus {
+    observation: ObservationMetadata,
+    is_casting: Option<bool>,
+    active: Option<crate::registry::combat::Progress>,
+    last: Option<crate::registry::combat::Finished>,
+}
+
+pub(super) fn cast_status(state: &ApiState, client: &str) -> Result<CastStatus, ApiError> {
+    let v = View::read(state, client)?;
+    Ok(CastStatus {
+        observation: ObservationMetadata::from_model(v.pid, &v.game),
+        is_casting: v.game.character.as_ref().map(|c| c.is_casting),
+        active: v.combat.active.clone(),
+        last: v.combat.last.clone(),
+    })
+}
+
+pub(super) fn visible_actor(game: &ClientSnapshot, id: u32) -> bool {
+    game.character.as_ref().and_then(|c| c.id) != Some(id)
+        && game
+            .objects
+            .iter()
+            .flatten()
+            .any(|o| o.id() == id && (Actor::Player.matches(o) || Actor::Monster.matches(o)))
 }

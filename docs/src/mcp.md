@@ -71,6 +71,7 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`drop_item`, `drop_gold`](#drop-or-give-items-and-gold) | Drop one stack quantity or a gold amount at an explicit tile |
 | [`give_item`, `give_gold`](#drop-or-give-items-and-gold) | Give an item or gold to a visible player, monster or NPC |
 | `get_skills`, `get_spells`, `get_active_effects` | [Skills](skills.md), [spells](spells.md) or [effects](effects.md) |
+| [`get_ready_abilities`, `find_targets`, `check_spell_target`, `get_cast_status`](#check-abilities-and-targets) | Inspect cooldowns, visible actors, spell arguments and casting progress |
 | [`use_skill`, `cast_spell`](#use-skills-and-cast-spells) | Activate a learned ability by name or slot |
 | [`get_messages`](#read-game-messages) | Recent system feedback or selected chat channels |
 | [`send_message`](#send-a-game-message) | Send one nearby, shouted, guild, group or whispered message |
@@ -1107,6 +1108,46 @@ to two seconds for the result. On `look_timeout` or an interrupted wait,
 check the returned `command` with `get_command_status`. A late reply may
 still be pending. Avoid automatically repeating the request.
 
+## Check abilities and targets
+
+These four tools read one committed observation and take no game action.
+
+| Tool | Example arguments |
+| --- | --- |
+| `get_ready_abilities` | `{"client":"42"}` |
+| `find_targets` | `{"client":"42","types":["monster"],"direction":"north","max_distance":5,"health_below":50,"limit":3}` |
+| `check_spell_target` | `{"client":"42","slot":2,"target":1843,"max_distance":5}` |
+| `get_cast_status` | `{"client":"42"}` |
+
+`get_ready_abilities` lists the slot and name of each skill and spell with an
+inactive cooldown. A missing book returns null. An observed book with no ready
+entries returns an empty array.
+
+`find_targets` searches visible players and monsters other than yourself.
+Supply one or both of `player` and `monster` in `types` to narrow the search.
+The results use cardinal tile distance, then object ID, in ascending order.
+`max_distance` is inclusive. Direction follows `face_object` and uses the
+larger displacement, favoring east or west on ties. An actor on your tile
+has no direction. Strict `health_above` and `health_below` filters take
+percentages from 0 through 100 and exclude unknown meters. Without a health
+filter, unknown health appears as null. The default limit is 20, up to 100.
+
+`check_spell_target` accepts the same name or slot and arguments as
+`cast_spell`. Invalid arguments and unavailable targets return the same
+validation errors. A targeted spell can also take an inclusive `max_distance`.
+The result separates `off_cooldown` from `in_range`. Range is null if the
+limit or distance is unknown. An omitted target on a targeted spell means
+self at distance zero. The caller supplies the range limit. Server acceptance,
+line of sight and mana sufficiency remain unverified.
+
+`get_cast_status` reports `is_casting` and the observed `active` spell's slot,
+name, latest chant line and total lines when available. A snapshot can show
+casting before the daemon has observed a begin or chant. In that case
+`active` is null. The separate `last` record describes the previous local
+submission or cancellation. Only a submitted target argument provides target
+coordinates and an optional object ID. Text input is never returned. Map
+changes and gaps in event history clear the retained cast details.
+
 ## Use skills and cast spells
 
 Read `get_skills` or `get_spells` first. Both actions require either a
@@ -1846,6 +1887,11 @@ already have advanced.
 | `object_in_range` | Supply `object_id` and optionally `distance` (default 1). Matches immediately or when either position changes into range. Returns `object_id` and actual `distance`. Leaving the starting map fails with `map_changed`. |
 | `effect_applied` | With `icon`, matches when that effect is active. Omit it to wait for a newly active icon. Returns `icon`. |
 | `effect_removed` | With `icon`, matches as soon as the icon is absent from a known effect list, including immediately. Omit it to wait for an observed icon to disappear. Returns `icon`. |
+| `ability_ready` | Supply `kind` (`skill` or `spell`) and either `name` or `slot`. Returns kind and slot when off cooldown. |
+| `target_available` | Returns the nearest matching actor using the optional `find_targets` filters except `limit`. |
+| `target_in_range`, `target_out_of_range` | Supply `object_id` and optionally `distance` (default 1). Matches a visible player or monster other than self at or within the limit, or strictly beyond it, respectively. Losing sight of an actor satisfies neither wait. |
+| `cast_started`, `cast_interrupted` | Next explicit spell begin or cancellation, optionally filtered by `slot` (1 through 90). Returns total lines on begin or cancellation source (`client`, `server`, `replaced`). Subscribe before casting. Instant spells can skip the begin event. |
+| `cast_idle` | Matches immediately when the character is already idle or when casting stops. Use `spell_finished` to distinguish submission from cancellation. |
 | `skill_ready`, `spell_ready` | Supply `name` or `slot`. Returns the learned `slot` once its cooldown is inactive, including immediately if ready. |
 | `message_received` | Returns the next matching `message` on one `channel` or any of 1 through 7 `channels` (default `system`). Optional `sender` matches an exact name up to 15 bytes. Optional `contains` matches a literal substring up to 256 characters. Both filters must be nonblank and ignore ASCII case. |
 | `emote_requested` | Next outgoing emote from this client. Optionally filter by `name` or `code`. Returns `code` and `name`. |

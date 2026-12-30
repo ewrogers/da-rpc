@@ -190,7 +190,8 @@ pub(crate) async fn start_spell(
     wait_ms: u16,
 ) -> Result<CommandStatus, ApiError> {
     let (pid, identity, snapshot) = action_client(state, identifier)?;
-    let cast = resolve_spell(pid, &snapshot, selector, target, input)?;
+    let spell = learned_spell(pid, &snapshot, selector)?;
+    let cast = resolve_spell(pid, &snapshot, spell, target, input)?;
     execute_action_with_wait(state, pid, identity, ProtocolKind::CastSpell(cast), wait_ms).await
 }
 
@@ -330,14 +331,13 @@ pub(crate) fn learned_spell<'a>(
     }
 }
 
-fn resolve_spell(
+pub(crate) fn resolve_spell(
     pid: u32,
     snapshot: &GameSnapshot,
-    selector: &AbilitySelector,
+    spell: &Spell,
     target: Option<SpellTargetOptions>,
     input: Option<&str>,
 ) -> Result<SpellCast, ApiError> {
-    let spell = learned_spell(pid, snapshot, selector)?;
     let slot = SpellSlot::new(spell.slot).ok_or_else(|| {
         ApiError::new(
             StatusCode::CONFLICT,

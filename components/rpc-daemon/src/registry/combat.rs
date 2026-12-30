@@ -128,6 +128,8 @@ impl Event {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Combat {
+    pub(crate) active: Option<Progress>,
+    pub(crate) last: Option<Finished>,
     pub(crate) events: VecDeque<Arc<Event>>,
     pub(crate) health: BTreeMap<u32, Health>,
 }
@@ -167,6 +169,15 @@ impl Combat {
             *cache = Arc::default();
             return;
         };
+        if old.event_sequence != new.event_sequence
+            && (cache.active.is_some() || cache.last.is_some())
+        {
+            let data = Arc::make_mut(cache);
+            data.active = None;
+            data.last = None;
+        } else if cache.active.is_some() && !new.character.as_ref().is_some_and(|c| c.is_casting) {
+            Arc::make_mut(cache).active = None;
+        }
         if cache.health.is_empty() {
             return;
         }
@@ -206,6 +217,13 @@ impl Combat {
                     health.remove(&prior.id());
                 }
             }
+            StateUpdate::Ability(update) => Self::cast(cache, s, event, update),
+            StateUpdate::Status(_)
+                if cache.active.is_some()
+                    && !s.character.as_ref().is_some_and(|c| c.is_casting) =>
+            {
+                Arc::make_mut(cache).active = None
+            }
             StateUpdate::Entity(update) => {
                 let now = chrono::Utc::now().timestamp_millis();
                 let Some(entry) = Event::read(event, now) else {
@@ -236,6 +254,121 @@ impl Combat {
                 data.events.push_back(Arc::new(entry));
             }
             _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct Progress {
+    slot: u8,
+    name: Option<String>,
+    line: Option<u8>,
+    total_lines: u8,
+    event_sequence: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct Finished {
+    slot: u8,
+    name: Option<String>,
+    event_sequence: u32,
+    outcome: &'static str,
+    source: Option<&'static str>,
+    target: Option<CastTarget>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct CastTarget {
+    object_id: Option<u32>,
+    x: i32,
+    y: i32,
+}
+
+pub(crate) fn cancellation(source: darpc_model::SpellCancellationSource) -> &'static str {
+    use darpc_model::SpellCancellationSource::*;
+    match source {
+        Client => "client",
+        Server => "server",
+        Replaced => "replaced",
+    }
+}
+
+impl Combat {
+    fn cast(
+        cache: &mut Arc<Self>,
+        s: &ClientSnapshot,
+        event: &StateEvent,
+        update: &darpc_model::AbilityUpdate,
+    ) {
+        use darpc_model::{AbilityUpdate::*, SpellCastArguments};
+        let name = |slot| {
+            s.character
+                .as_ref()?
+                .spellbook
+                .as_ref()?
+                .iter()
+                .find(|spell| spell.slot == slot)?
+                .name
+                .clone()
+        };
+        let event_sequence = event.sequence;
+        match *update {
+            SkillUsed { .. } => {}
+            SpellBegin { slot, total_lines }
+            | SpellChant {
+                slot, total_lines, ..
+            } => {
+                if !s.character.as_ref().is_some_and(|c| c.is_casting) {
+                    return;
+                }
+                let line = if let SpellChant { line, .. } = update {
+                    Some(*line)
+                } else {
+                    None
+                };
+                Arc::make_mut(cache).active = Some(Progress {
+                    slot,
+                    name: name(slot),
+                    line,
+                    total_lines,
+                    event_sequence,
+                });
+            }
+            SpellCast { slot, .. } | SpellCancelled { slot, .. } => {
+                let data = Arc::make_mut(cache);
+                data.active = None;
+                let source = if let SpellCancelled { source, .. } = update {
+                    Some(cancellation(*source))
+                } else {
+                    None
+                };
+                // Keep only object/tile arguments. Text input can contain private data.
+                let target = if let SpellCast {
+                    arguments: SpellCastArguments::Target { id, x, y },
+                    ..
+                } = *update
+                {
+                    Some(CastTarget {
+                        object_id: id,
+                        x,
+                        y,
+                    })
+                } else {
+                    None
+                };
+                data.last = Some(Finished {
+                    slot,
+                    name: name(slot),
+                    event_sequence,
+                    outcome: if source.is_some() {
+                        "cancelled"
+                    } else {
+                        "cast"
+                    },
+                    source,
+                    target,
+                });
+            }
         }
     }
 }

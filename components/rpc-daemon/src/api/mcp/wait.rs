@@ -62,6 +62,20 @@ use std::{
 use tokio::{sync::broadcast, time::Instant};
 
 const MAX_TIMEOUT_MS: u32 = 60_000;
+#[derive(Clone, Copy, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum AbilityKind {
+    Skill,
+    Spell,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ReadySelector {
+    kind: AbilityKind,
+    #[serde(flatten)]
+    ability: AbilitySelector,
+}
+
 const fn default_timeout_ms() -> u32 {
     10_000
 }
@@ -95,6 +109,28 @@ struct ItemQuantity {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "condition", rename_all = "snake_case", deny_unknown_fields)]
 enum Condition {
+    /// A learned ability is off cooldown. Choose skill or spell and a name or slot.
+    AbilityReady(ReadySelector),
+    /// Nearest visible player or monster matching the find_targets filters.
+    TargetAvailable(super::combat::TargetFilter),
+    /// A visible player or monster within the inclusive cardinal distance.
+    TargetInRange {
+        object_id: NonZeroU32,
+        #[serde(default = "navigation::adjacent")]
+        distance: u8,
+    },
+    /// A still visible player or monster beyond the cardinal distance.
+    TargetOutOfRange {
+        object_id: NonZeroU32,
+        #[serde(default = "navigation::adjacent")]
+        distance: u8,
+    },
+    /// Next observed spell begin, optionally restricted to one slot.
+    CastStarted { slot: Option<u8> },
+    /// Next explicit spell cancellation, optionally restricted to one slot.
+    CastInterrupted { slot: Option<u8> },
+    /// The observed character is not casting.
+    CastIdle {},
     /// Next damage meter, optionally for one target. Reports remaining health percent.
     ObjectDamaged { object_id: Option<NonZeroU32> },
     /// Next body animation. Filter by target and/or animation number.
@@ -472,6 +508,28 @@ impl GoldChange {
 #[derive(Serialize)]
 #[serde(tag = "condition", rename_all = "snake_case")]
 enum Outcome {
+    AbilityReady {
+        kind: AbilityKind,
+        slot: u8,
+    },
+    TargetAvailable(super::combat::Target),
+    TargetInRange {
+        object_id: u32,
+        distance: u32,
+    },
+    TargetOutOfRange {
+        object_id: u32,
+        distance: u32,
+    },
+    CastStarted {
+        slot: u8,
+        total_lines: u8,
+    },
+    CastInterrupted {
+        slot: u8,
+        source: &'static str,
+    },
+    CastIdle {},
     ObjectDamaged(CombatEvent),
     ObjectAnimation(CombatEvent),
     ObjectEffect(CombatEvent),
@@ -904,6 +962,9 @@ impl Condition {
             Self::MapChanged {}
             | Self::ObjectMoved { .. }
             | Self::ObjectOutOfRange { .. }
+            | Self::TargetInRange { .. }
+            | Self::TargetOutOfRange { .. }
+            | Self::TargetAvailable(_)
             | Self::ObjectInRange { .. }
                 if map_id(initial).is_none() =>
             {
@@ -981,7 +1042,14 @@ impl Condition {
                 "The requested bulletin view cannot have the supplied section or entry ID",
             )),
             Self::EmoteRequested(ref filter) => filter.selected_code().map(|_| ()).map_err(invalid),
-            Self::SpellFinished { slot: Some(slot) } if SpellSlot::new(slot).is_none() => {
+            Self::TargetAvailable(ref filter) if !filter.valid() => {
+                Err(invalid("Invalid target types or health percentage"))
+            }
+            Self::CastStarted { slot: Some(slot) }
+            | Self::CastInterrupted { slot: Some(slot) }
+            | Self::SpellFinished { slot: Some(slot) }
+                if SpellSlot::new(slot).is_none() =>
+            {
                 Err(invalid("Invalid spellbook slot"))
             }
             _ => Ok(()),
@@ -1028,6 +1096,22 @@ impl Condition {
                 }
                 None => Ok(None),
             },
+            Self::AbilityReady(ReadySelector {
+                kind,
+                ability: selector,
+            }) => {
+                let (slot, active) = match kind {
+                    AbilityKind::Skill => {
+                        let s = ability::learned_skill(pid, current, selector)?;
+                        (s.slot, s.cooldown.active)
+                    }
+                    AbilityKind::Spell => {
+                        let s = ability::learned_spell(pid, current, selector)?;
+                        (s.slot, s.cooldown.active)
+                    }
+                };
+                Ok((!active).then_some(Outcome::AbilityReady { kind: *kind, slot }))
+            }
             Self::SkillReady(selector) => {
                 let skill = ability::learned_skill(pid, current, selector)?;
                 Ok((!skill.cooldown.active).then_some(Outcome::SkillReady { slot: skill.slot }))
@@ -1292,6 +1376,32 @@ impl Condition {
                     current: new,
                 })
             }
+            Self::CastIdle {} => (!character?.is_casting).then_some(Outcome::CastIdle {}),
+            Self::TargetInRange {
+                object_id,
+                distance,
+            }
+            | Self::TargetOutOfRange {
+                object_id,
+                distance,
+            } => {
+                let object_id = object_id.get();
+                if !super::combat::visible_actor(current, object_id) {
+                    return None;
+                }
+                let actual = navigation::object_distance(current, object_id)?;
+                if matches!(self, Self::TargetInRange { .. }) {
+                    (actual <= u32::from(distance)).then_some(Outcome::TargetInRange {
+                        object_id,
+                        distance: actual,
+                    })
+                } else {
+                    (actual > u32::from(distance)).then_some(Outcome::TargetOutOfRange {
+                        object_id,
+                        distance: actual,
+                    })
+                }
+            }
             Self::ObjectOutOfRange {
                 object_id,
                 distance,
@@ -1437,6 +1547,10 @@ impl Condition {
             | Self::SpellFinished { .. }
             | Self::MessageReceived(_)
             | Self::EmoteRequested(_)
+            | Self::TargetAvailable(_)
+            | Self::AbilityReady(_)
+            | Self::CastStarted { .. }
+            | Self::CastInterrupted { .. }
             | Self::SkillReady(_)
             | Self::SpellReady(_) => None,
         }
@@ -1671,6 +1785,17 @@ async fn match_event(
                     reason: reason.into(),
                 }
             }
+            (
+                Condition::CastStarted { slot: filter },
+                StateUpdate::Ability(AbilityUpdate::SpellBegin { slot, total_lines }),
+            ) if filter.is_none_or(|f| f == slot) => Outcome::CastStarted { slot, total_lines },
+            (
+                Condition::CastInterrupted { slot: filter },
+                StateUpdate::Ability(AbilityUpdate::SpellCancelled { slot, source }),
+            ) if filter.is_none_or(|f| f == slot) => Outcome::CastInterrupted {
+                slot,
+                source: crate::registry::combat::cancellation(source),
+            },
             (Condition::SpellFinished { slot: filter }, StateUpdate::Ability(update)) => {
                 let (slot, outcome) = match update {
                     AbilityUpdate::SpellCast { slot, .. } => (slot, "cast"),
@@ -1733,7 +1858,7 @@ async fn observe(
     let starting_map = previous.as_deref().and_then(map_id);
     if let Some(initial) = previous.as_deref() {
         condition.validate(pid, initial)?;
-        if let Some(outcome) = combat::health(condition, initial, initial_combat) {
+        if let Some(outcome) = combat::observed(condition, initial, initial_combat) {
             return Ok((
                 EventObservation::from_snapshot(pid, identity, initial),
                 outcome,
@@ -1790,6 +1915,9 @@ async fn observe(
                 | Condition::TileUnoccupied(_)
                 | Condition::ObjectMoved { .. }
                 | Condition::ObjectOutOfRange { .. }
+                | Condition::TargetInRange { .. }
+                | Condition::TargetOutOfRange { .. }
+                | Condition::TargetAvailable(_)
                 | Condition::ObjectInRange { .. }
                 | Condition::GroundItemAppeared(_)
                 | Condition::GroundItemDisappeared(_)
@@ -1804,7 +1932,7 @@ async fn observe(
                 Some(pid),
             ));
         }
-        if let Some(outcome) = combat::health(condition, current, &client.combat) {
+        if let Some(outcome) = combat::observed(condition, current, &client.combat) {
             return Ok((
                 EventObservation::from_snapshot(pid, identity, current),
                 outcome,
@@ -1878,6 +2006,8 @@ pub(super) async fn run(
             | Condition::GroupMemberLeft { .. }
             | Condition::GroupDisbanded {}
             | Condition::GroupOpen { .. }
+            | Condition::CastStarted { .. }
+            | Condition::CastInterrupted { .. }
             | Condition::SpellFinished { .. }
             | Condition::MessageReceived(_)
             | Condition::EmoteRequested(_)

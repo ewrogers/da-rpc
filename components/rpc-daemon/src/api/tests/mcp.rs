@@ -198,7 +198,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 107);
+    assert_eq!(tools.len(), 111);
     for old in [
         "interact",
         "dismiss_dialog",
@@ -239,6 +239,10 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_slot_layout",
         "get_snapshot",
         "get_object",
+        "get_ready_abilities",
+        "find_targets",
+        "check_spell_target",
+        "get_cast_status",
         "get_group_health",
         "get_combat_events",
         "find_lowest_health_object",
@@ -478,7 +482,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         json!(["y"])
     );
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 114);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 121);
     for old in [
         "emoted",
         "pickup_failed",
@@ -510,7 +514,21 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     ] {
         assert_eq!(condition(name)["properties"]["follow_id"]["minimum"], 1);
     }
-    for name in ["object_moved", "object_out_of_range"] {
+    for name in [
+        "ability_ready",
+        "target_available",
+        "cast_started",
+        "cast_interrupted",
+        "cast_idle",
+    ] {
+        assert!(condition(name).is_object());
+    }
+    for name in [
+        "object_moved",
+        "object_out_of_range",
+        "target_in_range",
+        "target_out_of_range",
+    ] {
         assert_eq!(condition(name)["properties"]["object_id"]["minimum"], 1);
     }
     for schema in [

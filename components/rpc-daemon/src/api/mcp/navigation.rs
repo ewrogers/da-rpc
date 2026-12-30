@@ -93,21 +93,7 @@ impl<'a> Positions<'a> {
     fn direction(&self) -> Option<ActionDirection> {
         let (x, y) = self.origin;
         let (tx, ty) = self.target;
-        if self.origin == self.target {
-            None
-        } else if x.abs_diff(tx) >= y.abs_diff(ty) {
-            Some(if x < tx {
-                ActionDirection::East
-            } else {
-                ActionDirection::West
-            })
-        } else {
-            Some(if y < ty {
-                ActionDirection::South
-            } else {
-                ActionDirection::North
-            })
-        }
+        bearing((x, y), (tx, ty))
     }
 
     // Only the client can check terrain. Row-major order breaks equal-distance ties.
@@ -203,5 +189,23 @@ pub(super) async fn walk(state: &ApiState, args: WalkToObject) -> ToolResult {
             )
         }
         Err(error) => command(Err(error)),
+    }
+}
+
+pub(super) fn bearing((x, y): (i32, i32), (tx, ty): (i32, i32)) -> Option<ActionDirection> {
+    if (x, y) == (tx, ty) {
+        None
+    } else if x.abs_diff(tx) >= y.abs_diff(ty) {
+        Some(if x < tx {
+            ActionDirection::East
+        } else {
+            ActionDirection::West
+        })
+    } else {
+        Some(if y < ty {
+            ActionDirection::South
+        } else {
+            ActionDirection::North
+        })
     }
 }

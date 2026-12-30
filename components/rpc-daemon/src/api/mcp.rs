@@ -14,6 +14,7 @@ mod nearby;
 mod quotes;
 mod slots;
 mod snapshot;
+mod targeting;
 mod travel;
 mod wait;
 
@@ -736,6 +737,30 @@ impl Server {
             )
             .await,
         )
+    }
+
+    /// List learned skills and spells off cooldown. Null means the book is unavailable.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_ready_abilities(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
+        result(targeting::ready(&self.state, &arg.client))
+    }
+
+    /// Check cast_spell arguments and optional cardinal tile range without casting.
+    #[tool(annotations(read_only_hint = true))]
+    fn check_spell_target(&self, Parameters(arg): Parameters<targeting::Check>) -> ToolResult {
+        result(targeting::check(&self.state, arg))
+    }
+
+    /// Read local casting state, observed chant progress and the last submission or cancellation.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_cast_status(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
+        result(combat::cast_status(&self.state, &arg.client))
+    }
+
+    /// Find visible players and monsters excluding self, nearest first. Health filters require a meter.
+    #[tool(annotations(read_only_hint = true))]
+    fn find_targets(&self, Parameters(arg): Parameters<combat::Find>) -> ToolResult {
+        result(combat::find(&self.state, arg))
     }
 
     /// Read the current skillbook.

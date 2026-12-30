@@ -39,12 +39,18 @@ pub(super) fn event(condition: &Condition, update: &StateEvent, at: i64) -> Opti
     }
 }
 
-pub(super) fn health(
+pub(super) fn observed(
     condition: &Condition,
     game: &ClientSnapshot,
     data: &Combat,
 ) -> Option<Outcome> {
     let id = match condition {
+        Condition::TargetAvailable(filter) => {
+            return filter
+                .matches(game, data)
+                .min_by_key(|r| r.0)
+                .map(|(_, target)| Outcome::TargetAvailable(target));
+        }
         Condition::ObjectHealthAbove { object_id, .. }
         | Condition::ObjectHealthBelow { object_id, .. }
         | Condition::ObjectHealthFull { object_id } => object_id.get(),

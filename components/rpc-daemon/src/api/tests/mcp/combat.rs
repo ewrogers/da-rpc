@@ -240,3 +240,137 @@ async fn identical_health_prefers_the_nearer_actor_and_filters_do_not_match_othe
     .await;
     assert_eq!(result["error"]["code"], "wait_timeout");
 }
+
+#[tokio::test]
+async fn readiness_and_target_checks_use_learned_slots_without_acting() {
+    let app = enabled(state());
+    let ready = read(&app, "get_ready_abilities", json!({})).await;
+    assert_eq!(ready["skills"], json!([]));
+    assert_eq!(
+        ready["spells"],
+        json!([{"slot":1,"name":"Mist"},{"slot":2,"name":"Ao Puinsein"}])
+    );
+    let wait = read(
+        &app,
+        "wait_for",
+        json!({"condition":"ability_ready","kind":"spell","name":"mist","timeout_ms":100}),
+    )
+    .await;
+    assert_eq!(wait["slot"], 1, "{wait}");
+    for (target, limit, expected) in [
+        (json!(2), 1, false),
+        (json!("Eidolon"), 3, true),
+        (json!({"x":11,"y":20}), 2, true),
+    ] {
+        let checked = read(
+            &app,
+            "check_spell_target",
+            json!({"slot":2,"target":target,"max_distance":limit}),
+        )
+        .await;
+        assert_eq!(checked["in_range"], expected, "{checked}");
+        assert_eq!(checked["off_cooldown"], true);
+    }
+    let own = read(
+        &app,
+        "check_spell_target",
+        json!({"slot":2,"max_distance":0}),
+    )
+    .await;
+    assert_eq!(own["distance"], 0);
+    for args in [
+        json!({"slot":2,"target":999}),
+        json!({"slot":7}),
+        json!({"slot":1,"target":2}),
+    ] {
+        let result = read(&app, "check_spell_target", args).await;
+        assert!(result["error"]["code"].is_string(), "{result}");
+    }
+}
+
+#[tokio::test]
+async fn target_waits_and_search_share_visibility_health_and_bearing() {
+    let app = enabled(state());
+    let found = read(&app, "find_targets", json!({"direction":"north","limit":1})).await;
+    assert_eq!(found["targets"][0]["object"]["id"], 2, "{found}");
+    assert!(found["targets"][0]["health"].is_null());
+    assert_eq!(
+        read(&app, "find_targets", json!({"health_below":100})).await["targets"],
+        json!([])
+    );
+    let target=wait_during(json!({"client":"42","condition":"target_available","types":["monster"],"max_distance":2,"direction":"north","health_below":40,"timeout_ms":500}),vec![batch(vec![damage(1,39)])]).await;
+    assert_eq!(target["object"]["id"], 2, "{target}");
+    for (condition, distance, id, positive) in [
+        ("target_in_range", 2, 2, true),
+        ("target_out_of_range", 1, 2, true),
+        ("target_out_of_range", 2, 2, false),
+        ("target_out_of_range", 1, 999, false),
+    ] {
+        let wait = read(
+            &app,
+            "wait_for",
+            json!({"condition":condition,"object_id":id,"distance":distance,"timeout_ms":100}),
+        )
+        .await;
+        if positive {
+            assert_eq!(wait["distance"], 2, "{wait}");
+        } else {
+            assert_eq!(wait["error"]["code"], "wait_timeout", "{wait}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn cast_progress_is_separate_from_previous_target_and_cancellation_is_explicit() {
+    use darpc_model::{AbilityUpdate::*, SpellCancellationSource, SpellCastArguments};
+    let updates = vec![
+        StateUpdate::Ability(SpellCast {
+            slot: 2,
+            arguments: SpellCastArguments::Target {
+                id: Some(2),
+                x: 11,
+                y: 20,
+            },
+        }),
+        StateUpdate::Ability(SpellBegin {
+            slot: 7,
+            total_lines: 4,
+        }),
+        StateUpdate::Ability(SpellChant {
+            slot: 7,
+            line: 1,
+            total_lines: 4,
+        }),
+    ];
+    let (state, mut registry) = state_and_registry();
+    let app = enabled(state.clone());
+    commit_change(&state, &mut registry, batch(updates.clone()));
+    let status = read(&app, "get_cast_status", json!({})).await;
+    assert_eq!(status["active"]["line"], 1, "{status}");
+    assert_eq!(status["active"]["name"], "Fas Spiorad");
+    assert!(status["active"].get("target").is_none());
+    assert_eq!(status["last"]["target"]["object_id"], 2);
+    let mut all = updates;
+    all.push(StateUpdate::Ability(SpellCancelled {
+        slot: 7,
+        source: SpellCancellationSource::Replaced,
+    }));
+    for (condition, key, expected) in [
+        ("cast_started", "total_lines", json!(4)),
+        ("cast_interrupted", "source", json!("replaced")),
+    ] {
+        let result = wait_during(
+            json!({"client":"42","condition":condition,"slot":7,"timeout_ms":500}),
+            vec![batch(all.clone())],
+        )
+        .await;
+        assert_eq!(result[key], expected, "{result}");
+    }
+    let idle = read(
+        &enabled(super::state()),
+        "wait_for",
+        json!({"condition":"cast_idle","timeout_ms":100}),
+    )
+    .await;
+    assert_eq!(idle["condition"], "cast_idle", "{idle}");
+}

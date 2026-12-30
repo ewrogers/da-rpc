@@ -1528,6 +1528,11 @@ For example, this request allows ten seconds to reach tile (42, 87).
 {"client":"42","condition":"arrived","x":42,"y":87,"timeout_ms":10000}
 ```
 
+`arrived` checks the current position immediately and listens for updates.
+If the last step finishes without a position update, the daemon also requests
+a fresh snapshot every 500 ms while waiting. Concurrent arrival waits share
+these reads per client. The daemon never repeats the walk.
+
 The four terrain waits can match immediately. They read static terrain and
 saved exits once at the start, then follow position and object updates.
 Unknown results satisfy neither side. Changing maps fails the wait with

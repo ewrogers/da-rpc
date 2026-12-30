@@ -15,6 +15,7 @@ use tokio::time::Instant;
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Kind {
+    Arrival,
     Equipment,
     Legend,
 }
@@ -22,6 +23,7 @@ pub(super) enum Kind {
 impl Kind {
     pub(super) fn for_condition(condition: &Condition) -> Option<Self> {
         match condition {
+            Condition::Arrived { .. } => Some(Self::Arrival),
             Condition::EquipmentChanged { .. }
             | Condition::DurabilityIncreased(_)
             | Condition::DurabilityFull(_) => Some(Self::Equipment),
@@ -34,7 +36,7 @@ impl Kind {
 
     fn interval(self) -> Duration {
         match self {
-            Self::Equipment => Duration::from_millis(500),
+            Self::Arrival | Self::Equipment => Duration::from_millis(500),
             // Legend changes arrive on self-look. Allow the one-second result cache to expire.
             Self::Legend => Duration::from_secs(2),
         }
@@ -74,6 +76,11 @@ impl Refreshes {
                 continue;
             }
             let result = match kind {
+                // Walking can stop before the final coordinates commit, with
+                // no later movement event to correct the cached position.
+                Kind::Arrival => commands::snapshot_for(state, identity, SnapshotFreshness::Fresh)
+                    .await
+                    .map(|_| ()),
                 Kind::Equipment => {
                     commands::snapshot_for(state, identity, SnapshotFreshness::Recent)
                         .await

@@ -924,3 +924,49 @@ async fn leaving_the_landing_while_the_map_settles_prevents_a_follow_up_walk() {
     assert_eq!(client.status().await["completed_legs"], 1);
     assert!(client.requests.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn arrival_waits_share_a_fresh_read_when_the_final_tile_event_is_missing() {
+    let mut c = Client::new();
+    let app = c.app.clone();
+    let args = json!({"client":"42","condition":"arrived","x":12,"y":22,"timeout_ms":2500});
+    let (first, second, ()) = tokio::join!(
+        call(&app, "wait_for", args.clone()),
+        call(&app, "wait_for", args),
+        async {
+            let request = c.receive().await;
+            assert_eq!(
+                request.operation,
+                ClientOperation::Snapshot(SnapshotFreshness::Fresh)
+            );
+            let mut settled = c.snapshot();
+            settled
+                .character
+                .as_mut()
+                .unwrap()
+                .location
+                .as_mut()
+                .unwrap()
+                .x = Some(12);
+            settled.revision += 1;
+            request
+                .reply
+                .send(CommandReply::Snapshot(Box::new(settled.clone())))
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            assert_eq!(c.state.observations.receiver_count(), 2);
+            assert!(c.requests.try_recv().is_err());
+            commit_change(
+                &c.state,
+                &mut c.registry,
+                observations::replacement(settled),
+            );
+        },
+    );
+    for result in [first, second] {
+        let data = &result["structuredContent"];
+        assert_eq!(data["condition"], "arrived", "{data}");
+        assert_eq!(data["map_id"], 3001);
+        assert_eq!(data["x"], 12);
+    }
+}

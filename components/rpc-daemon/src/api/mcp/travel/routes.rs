@@ -5,7 +5,9 @@ use super::{
     snapshot, storage::Document, wait, waypoint::valid_name,
 };
 use crate::{commands::SnapshotFreshness, stream::PublishedEvent};
-use darpc_model::{ActionUpdate, MovementStopReason, MovementUpdate, SequenceNumber, StateUpdate};
+use darpc_model::{
+    ActionSource, ActionUpdate, MovementStopReason, MovementUpdate, SequenceNumber, StateUpdate,
+};
 use darpc_protocol::MAX_WALK_ROUTE_TILES;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
@@ -321,6 +323,12 @@ pub(super) struct Recorder {
     stop: Option<oneshot::Sender<Arc<ClientSnapshot>>>,
 }
 
+struct Cursor {
+    sequence: u32,
+    // The walking flag may clear one observation before the last tile commits.
+    pending: Option<(ActionSource, Destination)>,
+}
+
 impl Recording {
     fn append(&mut self, t: Destination) -> Result<(), &'static str> {
         let Some(old) = self.tiles.last() else {
@@ -346,15 +354,15 @@ impl Recording {
         &mut self,
         pid: u32,
         initial: &ClientSnapshot,
-        sequence: &mut u32,
+        cursor: &mut Cursor,
         event: PublishedEvent,
     ) -> Result<(), &'static str> {
         match event {
             PublishedEvent::State { event, .. } => {
-                if SequenceNumber::new(*sequence).next().get() != event.sequence {
+                if SequenceNumber::new(cursor.sequence).next().get() != event.sequence {
                     return Err("event_gap");
                 }
-                *sequence = event.sequence;
+                cursor.sequence = event.sequence;
                 match event.update {
                     StateUpdate::Location(loc) => {
                         if loc.map.is_some() {
@@ -364,20 +372,108 @@ impl Recording {
                         if super::movement::validate_destination(pid, initial, tile).is_err() {
                             return Err("invalid_tile");
                         }
+                        cursor.pending = None;
                         self.append(tile)
                     }
                     StateUpdate::Movement(MovementUpdate::Stopped {
                         reason: MovementStopReason::PositionCorrected,
                         ..
                     }) => Err("position_corrected"),
+                    StateUpdate::Movement(MovementUpdate::Started {
+                        source,
+                        current,
+                        destination,
+                    }) => {
+                        self.append(Destination {
+                            x: current.x,
+                            y: current.y,
+                        })?;
+                        cursor.pending =
+                            destination.map(|t| (source, Destination { x: t.x, y: t.y }));
+                        Ok(())
+                    }
+                    StateUpdate::Movement(MovementUpdate::Stopped {
+                        current, reason, ..
+                    }) => {
+                        let tile = Destination {
+                            x: current.x,
+                            y: current.y,
+                        };
+                        self.append(tile)?;
+                        if reason != MovementStopReason::Completed
+                            || cursor.pending.is_some_and(|(_, t)| t == tile)
+                        {
+                            cursor.pending = None;
+                        }
+                        Ok(())
+                    }
                     StateUpdate::Action(ActionUpdate::Resync { .. })
                     | StateUpdate::Lifecycle(_) => Err("observation_interrupted"),
                     _ => Ok(()),
                 }
             }
-            PublishedEvent::Snapshot { current, .. } => self.verify(initial, *sequence, &current),
+            PublishedEvent::Snapshot {
+                previous, current, ..
+            } => self.redraw(initial, cursor, &previous, &current),
             _ => Err("observation_interrupted"),
         }
+    }
+
+    // A snapshot supersedes queued events. Only rebase a linked observation
+    // of the same walk, never interpolate the tiles between two positions.
+    fn redraw(
+        &mut self,
+        initial: &ClientSnapshot,
+        cursor: &mut Cursor,
+        previous: &ClientSnapshot,
+        current: &ClientSnapshot,
+    ) -> Result<(), &'static str> {
+        self.verify(initial, cursor.sequence, previous)?;
+        let here = Position::read(current).ok_or("position_unavailable")?;
+        if here.map_id != self.map_id {
+            return Err("map_changed");
+        }
+        let before = prior_character(Some(previous), current).ok_or("client_changed")?;
+        let after = current.character.as_ref().ok_or("client_changed")?;
+        let moved = self.tiles.last() != Some(&here.tile());
+        if !moved && current.event_sequence == cursor.sequence {
+            return Ok(());
+        }
+        let route = current.planned_route.as_ref().ok_or(if moved {
+            "unobserved_movement"
+        } else {
+            "route_unavailable"
+        })?;
+        let source = route.source;
+        if source == ActionSource::Unknown
+            || before.inventory != after.inventory
+            || after.is_casting
+            || after.is_action_restricted
+            || current.active_field_map.is_some()
+            || current.dialog.is_some()
+            || after
+                .movement_source
+                .is_some_and(|s| s != source && s != ActionSource::Unknown)
+        {
+            return Err("walk_changed");
+        }
+        let active = before.is_walking && before.movement_source == Some(source);
+        let pending = cursor
+            .pending
+            .is_some_and(|(owner, target)| owner == source && (!moved || target == here.tile()));
+        if !active && !pending {
+            return Err(if moved {
+                "unobserved_movement"
+            } else {
+                "walk_unconfirmed"
+            });
+        }
+        if moved {
+            self.append(here.tile())?;
+            cursor.pending = None;
+        }
+        cursor.sequence = current.event_sequence;
+        Ok(())
     }
 
     fn verify(
@@ -410,17 +506,20 @@ async fn capture(
     mut events: broadcast::Receiver<PublishedEvent>,
     mut stop: oneshot::Receiver<Arc<ClientSnapshot>>,
 ) -> Result<(), &'static str> {
-    let mut sequence = initial.event_sequence;
+    let mut cursor = Cursor {
+        sequence: initial.event_sequence,
+        pending: None,
+    };
     loop {
         tokio::select! {
             // Consume queued steps before comparing the caller's final fresh read.
             biased;
-            event = wait::next_update(&mut events, id, sequence) => {
-                rec.observe(id.pid, initial, &mut sequence, event.map_err(|_| "observation_interrupted")?)?;
+            event = wait::next_update(&mut events, id, cursor.sequence) => {
+                rec.observe(id.pid, initial, &mut cursor, event.map_err(|_| "observation_interrupted")?)?;
             }
             end = &mut stop => {
                 let last = end.map_err(|_| "observation_interrupted")?;
-                return rec.verify(initial, sequence, &last);
+                return rec.verify(initial, cursor.sequence, &last);
             }
         }
     }

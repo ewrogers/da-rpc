@@ -516,6 +516,12 @@ A saved route contains 2 to 256 distinct tiles on one map, including its
 origin. Each step moves one tile north, south, east or west. To retrace the
 same path, save the outward journey and use a reverse patrol.
 
+A client redraw can replace several movement events with one snapshot.
+The recorder checks that the previous observation matches its last sequence,
+character and tile. It can then accept one adjacent tile from the same walk,
+including a final tile that appears after the walking flag clears. It never
+fills in unobserved intermediate tiles.
+
 Recording ends as `interrupted` on a map transition, position jump,
 backtracking onto a previous tile, position correction, lost observation,
 unexplained snapshot movement, exceeding the tile limit or reaching 30

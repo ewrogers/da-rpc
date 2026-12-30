@@ -180,3 +180,42 @@ async fn a_snapshot_alone_cannot_bridge_missing_movement() {
         recording_wait(&c, &start["recording_id"], "route_recording_interrupted").await;
     assert_eq!(interrupted["reason"], "unobserved_movement");
 }
+
+#[tokio::test]
+async fn recording_handles_linked_redraw_and_late_position_commit() {
+    for late in [false, true] {
+        let mut c = Client::new();
+        let start = c.tool("record_route", json!({"action":"start"})).await;
+        c.commit(vec![planned(), started()]);
+        c.redraw(3001, if late { HERE } else { DOOR }, OURS);
+        if late {
+            let mut s = c.snapshot();
+            s.character.as_mut().unwrap().location.as_mut().unwrap().x = Some(12);
+            s.revision += 1;
+            commit_change(&c.state, &mut c.registry, observations::replacement(s));
+        }
+        let (rec, ()) = tokio::join!(
+            c.tool(
+                "record_route",
+                json!({"action":"stop","recording_id":start["recording_id"]})
+            ),
+            c.refresh()
+        );
+        assert_eq!(rec["state"], "stopped", "{rec}");
+        assert_eq!(rec["tiles"], path()["tiles"]);
+    }
+}
+
+#[tokio::test]
+async fn recording_rejects_unrelated_redraw_or_skipped_tiles() {
+    for (tile, source) in [
+        (DOOR, ActionSource::Client),
+        (ModelTilePosition { x: 13, y: 22 }, OURS),
+    ] {
+        let mut c = Client::new();
+        let start = c.tool("record_route", json!({"action":"start"})).await;
+        c.commit(vec![planned(), started()]);
+        c.redraw(3001, tile, source);
+        recording_wait(&c, &start["recording_id"], "route_recording_interrupted").await;
+    }
+}

@@ -21,10 +21,17 @@ const DELAYED_TIMEOUT: Duration = Duration::from_secs(50);
 const MAP_SETTLE: Duration = Duration::from_millis(750);
 
 #[derive(PartialEq, Eq, Clone, Copy)]
-enum LegKind {
+pub(super) enum LegKind {
+    Follow { object_id: u32, target: Position },
     Walk,
     Gateway { expected: Option<Position> },
     DelayedGateway,
+}
+
+impl LegKind {
+    fn crossing(self) -> bool {
+        matches!(self, Self::Gateway { .. } | Self::DelayedGateway)
+    }
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -35,7 +42,7 @@ enum Evidence {
     OnExit,
 }
 
-fn check(
+pub(super) fn check(
     pid: u32,
     initial: &ClientSnapshot,
     snapshot: &ClientSnapshot,
@@ -201,7 +208,7 @@ async fn settle_walk(
     }
 }
 
-async fn walk(
+pub(super) async fn walk(
     server: &Server,
     identity: ClientIdentity,
     initial: &ClientSnapshot,
@@ -237,6 +244,28 @@ async fn walk(
     };
     let fresh = commands::snapshot_for(state, identity, SnapshotFreshness::Fresh).await?;
     check(pid, initial, &fresh, from)?;
+    if let LegKind::Follow {
+        object_id,
+        target: expected,
+    } = kind
+    {
+        if fresh.world_generation != initial.world_generation
+            || super::follow::target(pid, &fresh, object_id)? != expected
+        {
+            return Err(conflict(
+                pid,
+                "target_moved",
+                "Target moved before the step",
+            ));
+        }
+        if super::tile::occupied(&fresh, target.tile()) != Some(false) {
+            return Err(conflict(
+                pid,
+                "walking_obstructed",
+                "Next step is no longer open",
+            ));
+        }
+    }
     // A fresh snapshot replaces the connection's event boundary. It can
     // include updates that will never be emitted again as individual events.
     let mut sequence = fresh.event_sequence;
@@ -294,7 +323,7 @@ async fn walk(
             _ => return Err(wait::stream_error(pid)),
         };
         if let Some(arrival) = arrival {
-            if kind == LegKind::Walk {
+            if !kind.crossing() {
                 return settle_walk(server, identity, initial, target).await;
             }
             let observed = current(state, identity)?;
@@ -347,7 +376,7 @@ impl Leg {
         let here = position(pid, current)?;
         if current.event_sequence == sequence {
             if here.map_id != self.from.map_id
-                || (self.kind != LegKind::Walk && here != self.from && here != self.target)
+                || (self.kind.crossing() && here != self.from && here != self.target)
                 || (self.evidence == Evidence::OnExit && here != self.target)
             {
                 return Err(wait::stream_error(pid));
@@ -429,7 +458,7 @@ impl Leg {
                 "Map changed without a verified doorway step",
             ));
         }
-        if self.kind == LegKind::Walk {
+        if !self.kind.crossing() {
             if !after.is_walking && here == self.target {
                 return Ok(Some(here));
             }
@@ -462,7 +491,7 @@ impl Leg {
     }
 
     fn observe(&mut self, pid: u32, update: &StateUpdate) -> Result<Option<Position>, ApiError> {
-        let crossing = self.kind != LegKind::Walk;
+        let crossing = self.kind.crossing();
         let ours = ActionSource::Command {
             command_id: self.command_id,
         };

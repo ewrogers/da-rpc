@@ -95,6 +95,9 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`get_message_dialogs`, `dismiss_message_dialog`](#read-and-dismiss-message-popups) | Read message popups and dismiss one by revision and ID |
 | `turn` | `direction` is `north`, `east`, `south` or `west`. Turning can interrupt a walk. |
 | [`walk_step`](#move-and-face-an-object) | One cardinal step in the supplied `direction` |
+| [`find_nearest_object`](#find-and-follow-an-object) | Closest visible match by type, name and maximum distance |
+| [`plan_walk_to_object`](#find-and-follow-an-object) | Preview a path into range of a visible object |
+| [`follow_object`, `get_follow_status`](#find-and-follow-an-object) | Maintain a distance on one map and inspect the session |
 | [`walk_to_object`, `face_object`](#move-and-face-an-object) | Approach or face a visible object by ID |
 | [`walk_route`](#walk-an-exact-route) | Follow an ordered sequence of tiles on one map |
 | [`get_reachable_maps`, `delete_map_exit`](#review-saved-routes) | List connected destinations or remove one reviewed gateway direction |
@@ -104,7 +107,7 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`get_travel_status`](#check-trip-progress) | Read the active leg, remaining crossings, doorway wait or trip result |
 | [`select_field_map_destination`](#choose-a-field-map-destination) | Choose a destination on the active field map |
 | `walk_to` | Integer `x` and `y` use zero-based tiles within the current map. |
-| `stop_walking` | Cancel the active trip or probe and the current route. An accepted step can still finish. |
+| `stop_walking` | Cancel following, an active trip or probe and the current route. An accepted step can still finish. |
 | `get_command_status` | Numeric `command_id` for the same DLL instance |
 
 An `accepted` command is pending. Query its ID and check that `instance_id`
@@ -470,6 +473,74 @@ Confirm the walk has finished before turning, since a turn can interrupt it.
 `face_object` uses the axis with greater separation. Ties favor east or west.
 A target on your own tile gives `same_tile`. Both actions require known
 positions for the character and object in the same observation.
+
+## Find and follow an object
+
+Use `find_nearest_object` to pick a target before moving. This example
+looks for a player within eight cardinal steps.
+
+```json
+{"client":"42","types":["player"],"name":"Eidolon","max_distance":8}
+```
+
+All filters are optional. `types` accepts one to four of `player`, `monster`,
+`mundane` (also `npc`) and `item`. Names match exactly ignoring ASCII case.
+Ground items have no observed names. The query excludes your own known ID,
+includes tracked hidden players and breaks equal distances by lowest object
+ID. Distance measures tile separation, so a wall can separate two neighbors.
+The result includes `observation`, compact `object` and `distance`. The last
+two are null if nothing matches. An unavailable object list returns an error.
+
+Use the returned ID with `plan_walk_to_object` for a read-only preview.
+
+```json
+{"client":"42","object_id":1843,"distance":2}
+```
+
+The planner finds the shortest route to any permitted tile within
+`distance` cardinal steps of the observed target. The default is one.
+Zero requires reaching the object's tile, which can work for a ground
+item. The response includes `object_id`, the observed `target` position
+and the [walk preview](#preview-a-walk), including uncertain steps.
+A preview does not keep tracking its target.
+
+To follow a moving object, use `follow_object`. This example keeps the
+character between one and three steps away, inclusive.
+
+```json
+{"client":"42","object_id":1843,"min_distance":1,"max_distance":3}
+```
+
+Both bounds default to one and accept 0 through 255. The minimum cannot
+exceed the maximum. A follower can **back away** to respect the minimum.
+Start while stationary with interactions closed. Only one follow, trip,
+gateway probe or exact route submission can own the same client at a time.
+Starting a follow clears any pending gateway confirmation.
+
+The daemon returns a `follow_id` as soon as it accepts the session.
+Following continues after the MCP request ends. It holds position in range.
+Otherwise it plans on the current map, avoids saved exit tiles, rechecks
+the target and the adjacent step, and submits one exact step. If that step
+enters the tile the target just left, the daemon waits 600 ms before the
+fresh check to allow the walking animation to finish. A changed
+target position discards the proposed step. The daemon verifies arrival
+before planning again and pauses 150 ms between decisions. A step has a
+five-second timeout. Unknown exits and live door changes remain possible.
+
+Read `get_follow_status` with just `client` for the current or latest
+session, or supply a specific `follow_id`.
+
+```json
+{"client":"42","follow_id":123}
+```
+
+The `follow` field is null when no matching record exists. Otherwise it
+includes the last sampled `target`, `distance`, bounds, planned `route`,
+and `state` (`started`, `holding`, `walking` or `stopped`). A stopped
+session has a `reason`. Use `stop_walking` to cancel it. One accepted
+step may still finish. Following ends on losing the target, changing maps,
+an obstruction, interruption or disconnect. It never seeks the target on
+another map or automatically resumes after it reappears.
 
 ## Preview a walk
 
@@ -1541,6 +1612,12 @@ already have advanced.
 | `legend_mark_removed` | The next removal from your legend. Returns the removed `mark`. Optionally filter by `tag`. |
 | `object_appeared` | With `object_id`, matches when that object is visible. Omit it to wait for any newly visible ID. Returns `object_id`. |
 | `object_disappeared` | With `object_id`, matches when the ID is absent from a known view, including immediately. Omit it to detect a previously visible ID leaving view. Returns `object_id`. An unavailable view cannot confirm absence. |
+| `object_moved` | Required `object_id`. The same observed object changes tiles on the starting map. Returns `previous` and `current` coordinates. |
+| `object_out_of_range` | Required `object_id`, optional `distance` (default 1). Matches immediately or when visible separation exceeds that distance. Disappearance does not count. |
+| `follow_started` | The daemon accepted a follow, even if already in range. |
+| `follow_stopped` | A follow ended for any reason, including cancellation. |
+| `follow_target_lost` | A follow ended because its target was no longer tracked. |
+| `follow_blocked` | A follow ended because planning or walking failed, including unavailable terrain, an obstruction or a step timeout. |
 | `object_in_range` | Supply `object_id` and optionally `distance` (default 1). Matches immediately or when either position changes into range. Returns `object_id` and actual `distance`. Leaving the starting map fails with `map_changed`. |
 | `effect_applied` | With `icon`, matches when that effect is active. Omit it to wait for a newly active icon. Returns `icon`. |
 | `effect_removed` | With `icon`, matches as soon as the icon is absent from a known effect list, including immediately. Omit it to wait for an observed icon to disappear. Returns `icon`. |
@@ -1590,6 +1667,13 @@ before `walk_step` to catch a fast stop. If the walk has already ended,
 check the latest position with `get_character`.
 Client events have no replay. Use a PID before login. Each wait stays with
 the selected process and DLL instance, even when selected by name.
+
+The four follow waits return the matching [follow status](#find-and-follow-an-object).
+Omit `follow_id` for the next matching event or supply it to include an
+active start or recent matching result. The daemon retains the last 64
+completed sessions across clients. Records are scoped to a client instance
+and expire on daemon restart. Use `follow_stopped` for any terminal reason.
+A wait for a different specific reason can time out.
 
 For `map_exit_recorded` and the `travel_*` conditions, omit the ID to wait for
 the next matching event. With an ID, the daemon also checks the active trip

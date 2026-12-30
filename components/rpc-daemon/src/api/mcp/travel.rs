@@ -1,5 +1,6 @@
 //! Opt-in gateway verification and travel over confirmed, one-way map links.
 
+pub(super) mod follow;
 mod graph;
 pub(super) mod progress;
 mod storage;
@@ -214,6 +215,7 @@ pub(super) struct Recorded {
 
 #[derive(Clone, Debug)]
 pub(super) enum Notice {
+    Follow(follow::Status),
     Recorded(Recorded),
     LegCompleted(Progress),
     WaitingAtExit(Progress),
@@ -238,12 +240,14 @@ struct Candidate {
 }
 
 struct Active {
+    follow: Option<(Report, follow::Status)>,
     stop: watch::Sender<bool>,
     trip: Option<Trip>,
 }
 
 #[derive(Default)]
 struct Sessions {
+    follows: VecDeque<Report>,
     next: u64,
     active: BTreeMap<ClientIdentity, Active>,
     pending: BTreeMap<ClientIdentity, Candidate>,
@@ -310,13 +314,20 @@ impl Travel {
             return Err(conflict(
                 identity.pid,
                 "travel_busy",
-                "A trip, probe or route submission is active or all travel slots are busy",
+                "A follow, trip, probe or route submission is active or all travel slots are busy",
             ));
         }
         let (tx, cancel) = watch::channel(false);
         sessions.next += 1;
         let trip = plan.map(|plan| Trip::new(sessions.next, plan));
-        sessions.active.insert(identity, Active { stop: tx, trip });
+        sessions.active.insert(
+            identity,
+            Active {
+                stop: tx,
+                trip,
+                follow: None,
+            },
+        );
         Ok((
             sessions.next,
             Permit {
@@ -389,7 +400,17 @@ impl Travel {
                     .flat_map(|trip| &trip.milestones)
                     .chain([&done.report])
             });
-        let recent = active.chain(finished).find(|r| matches(r)).cloned();
+        let started = sessions
+            .active
+            .get(&identity)
+            .and_then(|a| a.follow.as_ref())
+            .map(|(r, _)| r);
+        let recent = active
+            .chain(finished)
+            .chain(started)
+            .chain(sessions.follows.iter().rev())
+            .find(|r| matches(r))
+            .cloned();
         (recent, self.reports.subscribe())
     }
 }

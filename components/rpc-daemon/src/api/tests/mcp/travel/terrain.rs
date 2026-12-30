@@ -1,8 +1,8 @@
 use super::*;
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(PathBuf);
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = map_directory();
         let dir = root.join("maps");
         std::fs::create_dir_all(&dir).unwrap();
@@ -30,7 +30,7 @@ impl Fixture {
         std::fs::write(dir.join("lod3001.map"), data).unwrap();
         Self(root)
     }
-    fn client(&self) -> Client {
+    pub(super) fn client(&self) -> Client {
         let c = Client::new();
         assert!(c.state.set_maps_directory_if_unset(self.0.join("maps")));
         c

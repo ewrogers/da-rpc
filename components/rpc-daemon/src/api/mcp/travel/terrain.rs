@@ -115,7 +115,7 @@ pub(in crate::api::mcp) struct Plan {
     destination: Destination,
     distance_to_target: u32,
     steps: usize,
-    tiles: Vec<Destination>,
+    pub(super) tiles: Vec<Destination>,
     #[serde(flatten)]
     report: Report,
 }
@@ -278,7 +278,7 @@ impl Cell {
     }
 }
 
-async fn read<T>(
+pub(super) async fn read<T>(
     server: &Server,
     client: &str,
     action: impl FnOnce(u32, &Terrain, &ClientSnapshot) -> Result<T, ApiError> + Send + 'static,
@@ -369,20 +369,36 @@ pub(in crate::api::mcp) async fn plan(
     read(server, &q.client, move |pid, g, s| {
         let target = Destination { x: q.x, y: q.y };
         movement::validate_destination(pid, s, target)?;
-        g.search(pid, s, target, q.allow_exits, nearest)
+        g.search(
+            pid,
+            s,
+            target,
+            q.allow_exits,
+            if nearest {
+                GoalMode::Nearest
+            } else {
+                GoalMode::Exact
+            },
+        )
     })
     .await
 }
 
+pub(super) enum GoalMode {
+    Exact,
+    Nearest,
+    Range { min: u8, max: u8 },
+}
+
 impl Terrain {
     // Breadth-first order breaks equal target distances by the fewest steps.
-    fn search(
+    pub(super) fn search(
         &self,
         pid: u32,
         s: &ClientSnapshot,
         target: Destination,
         allow_exits: bool,
-        nearest: bool,
+        mode: GoalMode,
     ) -> Result<Plan, ApiError> {
         let here = position(pid, s)?.tile();
         let walls = self.walls.as_ref().ok_or_else(|| {
@@ -414,15 +430,19 @@ impl Terrain {
         let mut distance = u32::MAX;
         while let Some((p, steps)) = queue.pop_front() {
             let d = movement::tile_distance(p.x, p.y, target.x, target.y);
-            if d < distance
-                && (d == 0 || nearest)
+            let candidate = match mode {
+                GoalMode::Exact => d == 0,
+                GoalMode::Nearest => d < distance,
+                GoalMode::Range { min, max } => (u32::from(min)..=u32::from(max)).contains(&d),
+            };
+            if candidate
                 && self.wall(p) == Some(false)
                 && (allow_exits || !self.exits.contains(&(p.x, p.y)))
                 && !solids.contains(&(p.x, p.y))
             {
                 best = Some(p);
                 distance = d;
-                if d == 0 {
+                if d == 0 || !matches!(mode, GoalMode::Nearest) {
                     break;
                 }
             }

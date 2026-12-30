@@ -42,6 +42,10 @@ pub(super) async fn run(
     condition: &Condition,
 ) -> Result<(EventObservation, Outcome), ApiError> {
     let id = match condition {
+        Condition::FollowStarted { follow_id }
+        | Condition::FollowStopped { follow_id }
+        | Condition::FollowBlocked { follow_id }
+        | Condition::FollowTargetLost { follow_id } => *follow_id,
         Condition::MapExitRecorded { probe_id } => *probe_id,
         Condition::TravelCompleted { travel_id }
         | Condition::TravelFailed { travel_id }
@@ -55,6 +59,25 @@ pub(super) async fn run(
             return false;
         }
         let actual = match (condition, &report.notice) {
+            (Condition::FollowStarted { .. }, Notice::Follow(s)) if s.reason.is_none() => {
+                s.follow_id
+            }
+            (Condition::FollowStopped { .. }, Notice::Follow(s)) if s.reason.is_some() => {
+                s.follow_id
+            }
+            (Condition::FollowBlocked { .. }, Notice::Follow(s)) if s.blocked() => s.follow_id,
+            (Condition::FollowTargetLost { .. }, Notice::Follow(s))
+                if s.reason.as_deref() == Some("follow_target_lost") =>
+            {
+                s.follow_id
+            }
+            (
+                Condition::FollowStarted { .. }
+                | Condition::FollowStopped { .. }
+                | Condition::FollowTargetLost { .. }
+                | Condition::FollowBlocked { .. },
+                _,
+            ) => return false,
             (Condition::MapExitRecorded { .. }, Notice::Recorded(r)) => r.probe_id,
             (Condition::MapExitRecorded { .. }, _) => return false,
             (Condition::TravelLegCompleted { leg, .. }, Notice::LegCompleted(r))
@@ -86,6 +109,13 @@ pub(super) async fn run(
             continue;
         }
         let outcome = match report.notice {
+            Notice::Follow(s) => match condition {
+                Condition::FollowStarted { .. } => Outcome::FollowStarted(s),
+                Condition::FollowStopped { .. } => Outcome::FollowStopped(s),
+                Condition::FollowTargetLost { .. } => Outcome::FollowTargetLost(s),
+                Condition::FollowBlocked { .. } => Outcome::FollowBlocked(s),
+                _ => continue,
+            },
             Notice::Recorded(r) => Outcome::MapExitRecorded(r),
             Notice::LegCompleted(r) => Outcome::TravelLegCompleted(r),
             Notice::WaitingAtExit(r) => Outcome::TravelWaitingAtExit(r),

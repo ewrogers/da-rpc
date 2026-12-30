@@ -52,7 +52,7 @@ use slots::{GetSlotLayout, Swap};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use travel::{
-    DeleteMapExit, MapQuery, RecordMapExit, TravelTarget, WalkRoute,
+    DeleteMapExit, MapQuery, RecordMapExit, TravelTarget, WalkRoute, follow,
     progress::{self, GetTravelStatus},
     terrain,
     waypoint::{self, GetWaypoints, NamedWaypoint},
@@ -1034,6 +1034,30 @@ impl Server {
         command(movement::start_walk(&self.state, &arg.client, walk).await)
     }
 
+    /// Find the closest visible object by cardinal distance. Excludes self. Optional exact name, types and max_distance.
+    #[tool(annotations(read_only_hint = true))]
+    async fn find_nearest_object(&self, Parameters(q): Parameters<follow::Find>) -> ToolResult {
+        result(follow::find(self, q))
+    }
+
+    /// Preview the shortest route within distance of a visible ID without moving. Avoids saved exits.
+    #[tool(annotations(read_only_hint = true))]
+    async fn plan_walk_to_object(&self, Parameters(q): Parameters<follow::Approach>) -> ToolResult {
+        result(follow::plan(self, q).await)
+    }
+
+    /// Follow a visible object on this map until cancelled, lost or blocked. Use stop_walking to cancel.
+    #[tool(annotations(read_only_hint = false, idempotent_hint = false))]
+    async fn follow_object(&self, Parameters(q): Parameters<follow::Follow>) -> ToolResult {
+        result(follow::start(self, q).await)
+    }
+
+    /// Current or most recent follow, optionally by follow_id. Null if none.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_follow_status(&self, Parameters(q): Parameters<follow::Query>) -> ToolResult {
+        result(follow::status(self, q))
+    }
+
     /// Approach a visible object's observed position. Distance counts cardinal steps and defaults to one.
     /// Returns already_in_range without moving if close enough. Does not follow a moving target.
     #[tool(annotations(read_only_hint = false))]
@@ -1196,7 +1220,7 @@ impl Server {
         command(movement::start_walk(&self.state, &arg.client, walk).await)
     }
 
-    /// Cancel active travel and the current route. An accepted step may still complete.
+    /// Cancel following, active travel and the current route. An accepted step may still complete.
     #[tool(annotations(read_only_hint = false))]
     async fn stop_walking(&self, Parameters(arg): Parameters<Client>) -> ToolResult {
         let (_, identity, _) = match commands::action_client(&self.state, &arg.client) {

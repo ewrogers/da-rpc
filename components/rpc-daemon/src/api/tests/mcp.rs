@@ -197,7 +197,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 91);
+    assert_eq!(tools.len(), 95);
     for old in [
         "interact",
         "dismiss_dialog",
@@ -224,6 +224,9 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "check_walk_route",
         "get_map_area",
         "find_nearest_walkable_tile",
+        "find_nearest_object",
+        "get_follow_status",
+        "plan_walk_to_object",
         "get_waypoints",
         "get_travel_status",
         "get_eligible_inventory_items",
@@ -245,6 +248,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], true);
     }
     for name in [
+        "follow_object",
         "talk_to_npc",
         "respond_to_dialog",
         "dismiss_message_dialog",
@@ -461,7 +465,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         json!(["y"])
     );
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 89);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 95);
     for old in [
         "emoted",
         "pickup_failed",
@@ -485,6 +489,17 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
             .find(|s| s["properties"]["condition"]["const"] == name)
             .unwrap()
     };
+    for name in [
+        "follow_started",
+        "follow_stopped",
+        "follow_blocked",
+        "follow_target_lost",
+    ] {
+        assert_eq!(condition(name)["properties"]["follow_id"]["minimum"], 1);
+    }
+    for name in ["object_moved", "object_out_of_range"] {
+        assert_eq!(condition(name)["properties"]["object_id"]["minimum"], 1);
+    }
     for schema in [
         &find("check_walk_route")["inputSchema"],
         condition("route_clear"),

@@ -308,6 +308,22 @@ enum Condition {
     ObjectAppeared { object_id: Option<u32> },
     /// A specific ID is absent from a known view, or any previously visible ID disappears.
     ObjectDisappeared { object_id: Option<NonZeroU32> },
+    /// The tracked object's tile changes on this map.
+    ObjectMoved { object_id: NonZeroU32 },
+    /// A still visible object is farther away than distance.
+    ObjectOutOfRange {
+        object_id: NonZeroU32,
+        #[serde(default = "navigation::adjacent")]
+        distance: u8,
+    },
+    /// Follow accepted, including a session already in range. Supply follow_id for replay.
+    FollowStarted { follow_id: Option<NonZeroU64> },
+    /// Follow ended for any reason, including cancellation. Supply follow_id for replay.
+    FollowStopped { follow_id: Option<NonZeroU64> },
+    /// The tracked object left the observed view. Supply follow_id for replay.
+    FollowTargetLost { follow_id: Option<NonZeroU64> },
+    /// Terrain or an obstruction prevented following. Supply follow_id for replay.
+    FollowBlocked { follow_id: Option<NonZeroU64> },
     /// A visible object is at most this many cardinal steps away, even while moving.
     ObjectInRange {
         object_id: NonZeroU32,
@@ -602,6 +618,19 @@ enum Outcome {
     ObjectDisappeared {
         object_id: u32,
     },
+    ObjectMoved {
+        object_id: u32,
+        previous: Destination,
+        current: Destination,
+    },
+    ObjectOutOfRange {
+        object_id: u32,
+        distance: u32,
+    },
+    FollowStarted(super::travel::follow::Status),
+    FollowStopped(super::travel::follow::Status),
+    FollowTargetLost(super::travel::follow::Status),
+    FollowBlocked(super::travel::follow::Status),
     ObjectInRange {
         object_id: u32,
         distance: u32,
@@ -763,7 +792,12 @@ impl Condition {
             Self::DialogReady(ref filter) if !filter.valid() => Err(invalid(
                 "Supply a positive NPC ID or nonblank speaker name up to 255 bytes",
             )),
-            Self::MapChanged {} | Self::ObjectInRange { .. } if map_id(initial).is_none() => {
+            Self::MapChanged {}
+            | Self::ObjectMoved { .. }
+            | Self::ObjectOutOfRange { .. }
+            | Self::ObjectInRange { .. }
+                if map_id(initial).is_none() =>
+            {
                 Err(invalid("A starting map is required"))
             }
             Self::GroupInvitationReceived {
@@ -1127,6 +1161,34 @@ impl Condition {
                 };
                 Some(Outcome::ObjectDisappeared { object_id })
             }
+            Self::ObjectMoved { object_id } => {
+                let locate = |s: &ClientSnapshot| {
+                    let (x, y) = s
+                        .objects
+                        .as_ref()?
+                        .iter()
+                        .find(|o| o.id() == object_id.get())?
+                        .position();
+                    Some(Destination { x, y })
+                };
+                let old = locate(previous?)?;
+                let new = locate(current)?;
+                (old != new).then_some(Outcome::ObjectMoved {
+                    object_id: object_id.get(),
+                    previous: old,
+                    current: new,
+                })
+            }
+            Self::ObjectOutOfRange {
+                object_id,
+                distance,
+            } => {
+                let actual = navigation::object_distance(current, object_id.get())?;
+                (actual > u32::from(distance)).then_some(Outcome::ObjectOutOfRange {
+                    object_id: object_id.get(),
+                    distance: actual,
+                })
+            }
             Self::ObjectInRange {
                 object_id,
                 distance,
@@ -1210,6 +1272,10 @@ impl Condition {
             | Self::WalkingRouteChanged { .. }
             | Self::WalkingStopped { .. }
             | Self::WalkingObstructed { .. }
+            | Self::FollowStarted { .. }
+            | Self::FollowStopped { .. }
+            | Self::FollowTargetLost { .. }
+            | Self::FollowBlocked { .. }
             | Self::TravelLegCompleted { .. }
             | Self::TravelWaitingAtExit { .. }
             | Self::TravelCancelled { .. }
@@ -1573,6 +1639,8 @@ async fn observe(
             Condition::Arrived { .. }
                 | Condition::TileOccupied(_)
                 | Condition::TileUnoccupied(_)
+                | Condition::ObjectMoved { .. }
+                | Condition::ObjectOutOfRange { .. }
                 | Condition::ObjectInRange { .. }
                 | Condition::GroundItemAppeared(_)
                 | Condition::GroundItemDisappeared(_)

@@ -1,3 +1,4 @@
+mod routes;
 mod waypoints;
 
 use super::*;
@@ -551,6 +552,13 @@ async fn stop_walking_cancels_the_only_active_trip_for_that_client() {
     let args = json!({"map_id":3001,"x":20,"y":22});
     let trip = client.tool("travel_to", args.clone()).await;
     client.walk(WalkTarget::Destination { x: 20, y: 22 }).await;
+    let blocked = client
+        .tool(
+            "walk_route",
+            json!({"map_id":3001,"tiles":[{"x":11,"y":22},{"x":12,"y":22}]}),
+        )
+        .await;
+    assert_eq!(blocked["error"]["code"], "travel_busy");
     let busy = client.tool("travel_to", args).await;
     assert_eq!(busy["error"]["code"], "travel_busy", "{busy}");
     let (stop, ()) = tokio::join!(client.tool("stop_walking", json!({})), async {

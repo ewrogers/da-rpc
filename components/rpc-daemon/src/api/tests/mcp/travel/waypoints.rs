@@ -1,7 +1,7 @@
 use super::*;
 
 impl Client {
-    async fn save(&self, name: &str) -> Value {
+    pub(super) async fn save(&self, name: &str) -> Value {
         let (saved, ()) = tokio::join!(
             self.tool("save_waypoint", json!({"name":name})),
             self.refresh(),

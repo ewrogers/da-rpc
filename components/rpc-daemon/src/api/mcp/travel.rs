@@ -3,6 +3,7 @@
 mod graph;
 pub(super) mod progress;
 mod storage;
+pub(super) mod tile;
 mod walk;
 pub(super) mod waypoint;
 
@@ -41,11 +42,17 @@ fn invalid(pid: u32, message: &str) -> ApiError {
     )
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline)]
 pub(super) struct Position {
+    #[schemars(range(min = 0, max = 65535))]
     pub(super) map_id: u32,
+    #[schemars(range(min = 0, max = 65535))]
     pub(super) x: i32,
+    #[schemars(range(min = 0, max = 65535))]
     pub(super) y: i32,
 }
 
@@ -136,7 +143,7 @@ enum RecordingAction {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct GetMapExits {
+pub(super) struct MapQuery {
     client: String,
     /// Defaults to the current map.
     map_id: Option<u16>,
@@ -302,7 +309,7 @@ impl Travel {
             return Err(conflict(
                 identity.pid,
                 "travel_busy",
-                "A trip or probe is already active or all travel slots are busy",
+                "A trip, probe or route submission is active or all travel slots are busy",
             ));
         }
         let (tx, cancel) = watch::channel(false);
@@ -386,15 +393,100 @@ impl Travel {
     }
 }
 
-pub(super) async fn exits(server: &Server, args: GetMapExits) -> Result<Exits, ApiError> {
-    let (identity, snapshot) = snapshot::resolve(&server.state, &args.client)?;
-    let map_id = match args.map_id {
-        Some(id) => u32::from(id),
-        None => position(identity.pid, &snapshot)?.map_id,
-    };
-    let mut exits = server.travel.store.read(identity.pid).await?.exits;
+impl MapQuery {
+    fn resolve(&self, server: &Server) -> Result<(u32, u32), ApiError> {
+        let (identity, snapshot) = snapshot::resolve(&server.state, &self.client)?;
+        let map_id = match self.map_id {
+            Some(id) => u32::from(id),
+            None => position(identity.pid, &snapshot)?.map_id,
+        };
+        Ok((identity.pid, map_id))
+    }
+}
+
+pub(super) async fn exits(server: &Server, args: MapQuery) -> Result<Exits, ApiError> {
+    let (pid, map_id) = args.resolve(server)?;
+    let mut exits = server.travel.store.read(pid).await?.exits;
     exits.retain(|e| e.exit.map_id == map_id);
     Ok(Exits { map_id, exits })
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DeleteMapExit {
+    client: String,
+    /// Copy one complete entry from get_map_exits, including delayed when present.
+    gateway: Gateway,
+}
+
+pub(super) async fn delete_exit(server: &Server, args: DeleteMapExit) -> Result<Gateway, ApiError> {
+    let (identity, _) = snapshot::resolve(&server.state, &args.client)?;
+    let pid = identity.pid;
+    server
+        .travel
+        .store
+        .update(pid, move |graph| graph.remove(pid, args.gateway))
+        .await
+}
+
+#[derive(Serialize)]
+pub(super) struct ReachableMaps {
+    from_map_id: u32,
+    maps: Vec<ReachableMap>,
+}
+
+#[derive(Serialize)]
+struct ReachableMap {
+    map_id: u32,
+    crossings: usize,
+    waypoints: Vec<String>,
+}
+
+pub(super) async fn reachable(server: &Server, args: MapQuery) -> Result<ReachableMaps, ApiError> {
+    let (pid, from_map_id) = args.resolve(server)?;
+    let (graph, saved) = tokio::try_join!(
+        server.travel.store.read(pid),
+        server.travel.waypoints.read(pid)
+    )?;
+    let mut names = BTreeMap::<_, Vec<_>>::new();
+    for w in saved.waypoints {
+        names.entry(w.position.map_id).or_default().push(w.name);
+    }
+    let maps = graph::reachable(from_map_id, &graph.exits)
+        .into_iter()
+        .map(|(crossings, map_id)| ReachableMap {
+            map_id,
+            crossings,
+            waypoints: names.remove(&map_id).unwrap_or_default(),
+        })
+        .collect();
+    Ok(ReachableMaps { from_map_id, maps })
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WalkRoute {
+    client: String,
+    /// Current map ID.
+    map_id: u16,
+    /// Start at the current tile. Each following tile must be a unique cardinal neighbor.
+    #[schemars(length(min=1,max=darpc_protocol::MAX_WALK_ROUTE_TILES))]
+    tiles: Vec<Destination>,
+}
+
+pub(super) async fn walk_route(
+    server: &Server,
+    args: WalkRoute,
+) -> Result<super::CommandStatus, ApiError> {
+    let (_, identity, current) = commands::action_client(&server.state, &args.client)?;
+    // Hold the same slot as trips and probes until route submission finishes.
+    let (_, _permit) = server.travel.reserve(identity, None)?;
+    let route = movement::RouteOptions {
+        map_id: args.map_id.into(),
+        tiles: args.tiles,
+    };
+    let request = super::WalkOptions::Route(movement::WalkRouteOptions { route });
+    movement::start_walk_for(&server.state, identity, &current, request).await
 }
 
 pub(super) async fn record(

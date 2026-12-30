@@ -35,7 +35,7 @@ pub(super) struct NearbyObjects {
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum NearbyObject {
+pub(super) enum NearbyObject {
     Player {
         id: u32,
         name: Option<String>,
@@ -60,10 +60,12 @@ impl NearbyQuery {
                 .as_ref()
                 .is_none_or(|kinds| kinds.contains(&WorldObjectKind::from(object)))
     }
+}
 
-    fn project(&self, object: &ModelObject) -> NearbyObject {
+impl NearbyObject {
+    pub(super) fn project(object: &ModelObject, detail: Detail) -> Self {
         // Avoid cloning or serializing the inspected equipment and legend in compact mode.
-        if matches!(self.detail, Detail::Compact)
+        if matches!(detail, Detail::Compact)
             && let ModelObject::Player {
                 id,
                 name,
@@ -108,7 +110,7 @@ pub(super) fn read(state: &ApiState, query: &NearbyQuery) -> Result<NearbyObject
             objects
                 .iter()
                 .filter(|object| query.matches(object, self_id))
-                .map(|object| query.project(object))
+                .map(|object| NearbyObject::project(object, query.detail))
                 .collect()
         }),
     })

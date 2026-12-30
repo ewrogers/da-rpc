@@ -85,6 +85,7 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`invite_to_group`, `respond_to_group_invite`, `leave_group`](#manage-a-group) | Invite one player, answer a pending invitation or leave a group |
 | [`get_exchange`](#trade-with-a-player) | Read the partner, both offers and acceptance flags |
 | [`start_exchange`, `add_to_exchange`, `respond_to_exchange`](#trade-with-a-player) | Offer an item or gold to another player, accept a reviewed exchange or cancel |
+| [`get_tile_info`](#check-a-tile) | Observed objects, occupancy, waypoints and confirmed gateways on one tile |
 | [`look_at_tile`](#inspect-a-tile) | Server description of the tile ahead or at specific coordinates |
 | [`get_nearby_objects`](#read-nearby-objects) | Visible players, monsters, mundanes and items, with optional filters and profile detail |
 | [`talk_to_npc`, `get_dialog`, `respond_to_dialog`](#talk-to-an-npc) | Start a conversation, read the current NPC page, and answer it |
@@ -92,6 +93,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | `turn` | `direction` is `north`, `east`, `south` or `west`. Turning can interrupt a walk. |
 | [`walk_step`](#move-and-face-an-object) | One cardinal step in the supplied `direction` |
 | [`walk_to_object`, `face_object`](#move-and-face-an-object) | Approach or face a visible object by ID |
+| [`walk_route`](#walk-an-exact-route) | Follow an ordered sequence of tiles on one map |
+| [`get_reachable_maps`, `delete_map_exit`](#review-saved-routes) | List connected destinations or remove one reviewed gateway direction |
 | [`record_map_exit`, `get_map_exits`](#record-a-gateway) | Test one adjacent crossing, confirm a permanent gateway or list saved exits |
 | [`save_waypoint`, `get_waypoints`, `delete_waypoint`](#save-a-waypoint) | Save the current tile, find saved tiles or delete one by name |
 | [`plan_travel`, `travel_to`](#travel-between-maps) | Preview or follow a route to a waypoint or a map and optional tile |
@@ -400,6 +403,34 @@ the outcome. Start `exchange_completed` and `exchange_cancelled` waits
 before accepting if either outcome could arrive immediately. An
 `accepted` command status only means the command is pending.
 
+## Check a tile
+
+Call `get_tile_info` with zero-based coordinates on the current map. This
+reads the daemon's observation and saved locations without moving or sending
+a Look request. For the server's description use [`look_at_tile`](#inspect-a-tile).
+
+```json
+{"client":"42","x":12,"y":22}
+```
+
+The result includes `observation`, `map_id`, `x`, `y`, distance in cardinal
+steps and compact `objects`. It excludes your character when its ID is known.
+The `waypoints` array lists names at this position. Each entry in `gateways`
+has a `role` (`approach`, `exit` or `arrival`) and its complete `gateway`.
+Check these roles before choosing a place to stand near a timed doorway.
+
+| `occupied` | Meaning |
+| --- | --- |
+| `true` | The client tracks another solid object on the tile. |
+| `false` | No other solid object is tracked on an observed tile. Ground items and passable creatures can still be present. |
+| `null` | The object list is unavailable, the tile lacks coverage or the client cannot distinguish your own player. Neither occupancy wait matches. |
+
+The client provides an object list without precise view boundaries. The
+daemon reports an empty tile only for your position or one cardinal step
+away with an available object list. Farther away it requires a tracked
+object on the tile to determine occupancy. An unobserved tile has
+`objects: null`. A wall can be unoccupied. Only the walker checks terrain.
+
 ## Move and face an object
 
 Use `walk_step` with `{"client":"42","direction":"east"}` for a single
@@ -436,6 +467,32 @@ Confirm the walk has finished before turning, since a turn can interrupt it.
 `face_object` uses the axis with greater separation. Ties favor east or west.
 A target on your own tile gives `same_tile`. Both actions require known
 positions for the character and object in the same observation.
+
+## Walk an exact route
+
+Use `walk_to` for an ordinary destination. Use `walk_route` to control the
+individual steps on one map. Read the current map and tile first. For a
+character at (11, 22), this example walks east, then south.
+
+```json
+{
+  "client": "42",
+  "map_id": 3001,
+  "tiles": [{"x":11,"y":22},{"x":12,"y":22},{"x":12,"y":23}]
+}
+```
+
+Supply 1 to 256 distinct tiles, beginning with the current position.
+Consecutive tiles must share an edge. The daemon validates the map, bounds
+and steps before submitting once. The client checks [exact route
+collision](movement.md#exact-route). This can replace an ordinary walk.
+An active trip or gateway probe returns `travel_busy`.
+
+Start `walking_started` or `walking_route_changed` before submitting to catch
+fast updates. Compare `source.command_id` with the returned command ID.
+Use `walking_stopped` or `walking_obstructed` for movement feedback.
+A route can be cleared or blocked before arrival. Check `arrived` with the
+last tile to verify the destination. The tool never replans automatically.
 
 ## Record a gateway
 
@@ -522,6 +579,36 @@ The daemon stores map IDs, tile coordinates and the optional delay flag in
 file across daemon restarts. It is limited to 4,096 crossings and 1 MiB.
 Use it only with worlds that share the same maps and gateways. Invalid data
 prevents loading or overwriting the file.
+
+## Review saved routes
+
+Call `get_reachable_maps` with `{"client":"42"}` for the current map or add
+`map_id` for a different starting point. The result contains `from_map_id`
+and a `maps` array of other destinations reachable in 1 to 32 confirmed
+crossings. Each row gives the destination `map_id`, minimum `crossings` and
+saved `waypoints` by name. The list is ordered by crossing count, then map ID.
+Use `plan_travel` for the individual gateways. Obstructions can still prevent
+the walk.
+
+To remove a mistaken crossing, review `get_map_exits` and pass one complete
+entry as `gateway` to `delete_map_exit`. Keep `delayed` if present.
+
+```json
+{
+  "client": "42",
+  "gateway": {
+    "approach": {"map_id":3001,"x":11,"y":22},
+    "exit": {"map_id":3001,"x":12,"y":22},
+    "arrival": {"map_id":3002,"x":4,"y":5}
+  }
+}
+```
+
+This immediately deletes that direction for all clients sharing the file
+and returns the removed gateway. If any position or the delay flag differs,
+or the entry is already gone, the tool returns `stale_gateway`. The return
+direction, saved waypoints and trips already underway keep their original
+data. Use `stop_walking` to cancel a running trip.
 
 ## Save a waypoint
 
@@ -1310,6 +1397,10 @@ already have advanced.
 | Condition | Arguments and match |
 | --- | --- |
 | `arrived` | Required zero-based `x` and `y` must be in bounds. Matches when the character is on that tile and no longer walking. Returns the coordinates and `map_id`. Leaving the starting map fails with `map_changed`. |
+| `tile_occupied` | A solid object other than your character occupies the current-map tile at `x`, `y`. Can match immediately. Returns `map_id`, `x` and `y`. A map change fails the wait. |
+| `tile_unoccupied` | The same tile has [known occupancy](#check-a-tile) and no other solid object. Same arguments, map restriction and result as `tile_occupied`. Can match immediately. |
+| `walking_started` | Next walk start, optionally filtered by `command_id`. Returns `source`, `current` and the optional `destination`. |
+| `walking_route_changed` | Next route update, optionally filtered by `command_id`. Returns `source`, `generation` and ordered `tiles`. An empty list means the route was cleared. |
 | `walking_stopped` | Next [walk stop event](movement.md#stop-reasons). Returns `source`, `current`, `destination`, `reached_destination` and `reason`. Optional `command_id` matches the walk that ended, even if a different action stopped it. An idle snapshot alone cannot supply a reason. |
 | `walking_obstructed` | Next blocked step, optionally filtered by the walk's `command_id`. Returns `source`, `map_id`, `current`, `attempted`, `direction`, `destination` and `mode`. |
 | `field_destination_available` | The open field map has no selection and offers a matching destination. Supply `map_id`, an exact `name` ignoring ASCII case, or both. Returns the first match with `field_map_revision`, `destination_index`, `name`, `map_id`, `x` and `y`. |
@@ -1415,7 +1506,7 @@ immediately, as can `item_quantity`. An unavailable inventory cannot confirm
 a count. If any stack has an unknown name, use a slot for an exact count.
 
 Change conditions without a supplied baseline, unfiltered appearances
-and removals, new messages, emotes, walk stops, obstructions and spell
+and removals, new messages, emotes, walk starts, route updates, walk stops, obstructions and spell
 events start at the call's observation boundary. Start those waits before the action when
 the change could happen quickly. For example, start `walking_stopped`
 before `walk_step` to catch a fast stop. If the walk has already ended,
@@ -1526,6 +1617,12 @@ Disconnect the MCP host, reconnect, and confirm the same instance is still
 connected. In a safe location, try one turn and verify the direction. Check
 that detaching leaves the game responsive. Keep observations and private
 character data out of logs and test fixtures.
+
+To check exact walking, choose an empty stretch well away from exits. Read
+`get_tile_info` for the adjacent tile and compare it with the client. Start
+the movement waits, send a short `walk_route` and verify the command source
+and final position. Use simulated tests for unknown occupancy and gateway
+deletion to protect your saved routes.
 
 To check travel, choose a safe permanent gateway with a known way back.
 Follow [Record a gateway](#record-a-gateway). Check that the probe alone

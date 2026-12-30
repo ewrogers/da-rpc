@@ -52,7 +52,7 @@ use slots::{GetSlotLayout, Swap};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use travel::{
-    GetMapExits, RecordMapExit, TravelTarget,
+    DeleteMapExit, MapQuery, RecordMapExit, TravelTarget, WalkRoute,
     progress::{self, GetTravelStatus},
     waypoint::{self, GetWaypoints, NamedWaypoint},
 };
@@ -1075,8 +1075,32 @@ impl Server {
 
     /// List explicitly confirmed one-way gateways from this map or a specified map ID.
     #[tool(annotations(read_only_hint = true))]
-    async fn get_map_exits(&self, Parameters(arg): Parameters<GetMapExits>) -> ToolResult {
+    async fn get_map_exits(&self, Parameters(arg): Parameters<MapQuery>) -> ToolResult {
         result(travel::exits(self, arg).await)
+    }
+
+    /// List other maps connected by up to 32 confirmed crossings and their waypoint names.
+    /// Ordered by fewest crossings. Terrain and current obstructions are checked only when walking.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_reachable_maps(&self, Parameters(arg): Parameters<MapQuery>) -> ToolResult {
+        result(travel::reachable(self, arg).await)
+    }
+
+    /// Delete one reviewed one-way gateway from local storage. Reverse exits and waypoints are unchanged.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn delete_map_exit(&self, Parameters(arg): Parameters<DeleteMapExit>) -> ToolResult {
+        result(travel::delete_exit(self, arg).await)
+    }
+
+    /// Read observed objects, occupancy, waypoints and gateway roles on one current-map tile.
+    /// Unknown occupancy is null. An unoccupied tile can still be impassable.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_tile_info(&self, Parameters(arg): Parameters<TileTarget>) -> ToolResult {
+        result(travel::tile::read(self, arg).await)
     }
 
     /// Save the current stationary tile under a local name shared across clients.
@@ -1123,6 +1147,17 @@ impl Server {
     ))]
     async fn travel_to(&self, Parameters(arg): Parameters<TravelTarget>) -> ToolResult {
         result(travel::start(self, arg).await)
+    }
+
+    /// Walk an exact sequence of up to 256 tiles on the current map. Can replace a normal walk.
+    /// No automatic rerouting. Use walking_stopped or walking_obstructed with the command ID.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false
+    ))]
+    async fn walk_route(&self, Parameters(arg): Parameters<WalkRoute>) -> ToolResult {
+        command(travel::walk_route(self, arg).await)
     }
 
     /// Start walking to a tile. Execution starts the route. Check get_character for arrival.

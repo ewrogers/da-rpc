@@ -40,7 +40,7 @@ pub(in crate::api::mcp) struct Waypoint {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::api::mcp) struct Waypoints {
-    waypoints: Vec<Waypoint>,
+    pub(super) waypoints: Vec<Waypoint>,
 }
 
 fn valid_name(name: &str) -> bool {

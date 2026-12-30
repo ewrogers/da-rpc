@@ -104,6 +104,14 @@ enum Condition {
         #[serde(skip)]
         position: Option<super::travel::Position>,
     },
+    /// A tracked solid object other than yourself occupies this current-map tile.
+    TileOccupied(Destination),
+    /// No other solid object on an observed tile. Unknown occupancy never matches.
+    TileUnoccupied(Destination),
+    /// Next movement start event, optionally for one walk command.
+    WalkingStarted { command_id: Option<NonZeroU32> },
+    /// Next route update, including a cleared route. Optionally require a specific command.
+    WalkingRouteChanged { command_id: Option<NonZeroU32> },
     /// Next walk stop event. Optionally require that the walk belongs to this command.
     WalkingStopped { command_id: Option<NonZeroU32> },
     /// Next obstruction event, optionally for a specific movement command.
@@ -370,6 +378,14 @@ enum Outcome {
         x: i32,
         y: i32,
     },
+    TileOccupied(super::travel::Position),
+    TileUnoccupied(super::travel::Position),
+    WalkingStarted {
+        source: ActionSource,
+        current: TilePosition,
+        destination: Option<TilePosition>,
+    },
+    WalkingRouteChanged(crate::state::PlannedRoute),
     WalkingStopped {
         source: ActionSource,
         current: TilePosition,
@@ -670,6 +686,9 @@ impl Condition {
                     "Supply a map_id or a nonblank name up to 255 bytes",
                 ))
             }
+            Self::TileOccupied(tile) | Self::TileUnoccupied(tile) => {
+                movement::validate_destination(pid, initial, tile)
+            }
             Self::Arrived { x, y } => {
                 movement::validate_destination(pid, initial, Destination { x, y })
             }
@@ -809,6 +828,19 @@ impl Condition {
             .and_then(|s| s.character.as_ref())
             .filter(|old| character.is_some_and(|c| old.id == c.id));
         match *self {
+            Self::TileOccupied(tile) | Self::TileUnoccupied(tile) => {
+                let occupied = super::travel::tile::occupied(current, tile)?;
+                let position = super::travel::Position {
+                    map_id: starting_map?,
+                    x: tile.x,
+                    y: tile.y,
+                };
+                match self {
+                    Self::TileOccupied(_) if occupied => Some(Outcome::TileOccupied(position)),
+                    Self::TileUnoccupied(_) if !occupied => Some(Outcome::TileUnoccupied(position)),
+                    _ => None,
+                }
+            }
             Self::Arrived { x, y } => {
                 let character = character?;
                 let location = character.location.as_ref()?;
@@ -1092,7 +1124,9 @@ impl Condition {
                 )
             }
             Self::InGame {} => Some(Outcome::InGame),
-            Self::WalkingStopped { .. }
+            Self::WalkingStarted { .. }
+            | Self::WalkingRouteChanged { .. }
+            | Self::WalkingStopped { .. }
             | Self::WalkingObstructed { .. }
             | Self::TravelLegCompleted { .. }
             | Self::TravelWaitingAtExit { .. }
@@ -1205,6 +1239,12 @@ pub(super) async fn next_update(
     }
 }
 
+fn command_matches(filter: Option<NonZeroU32>, source: ActionSource) -> bool {
+    filter.is_none_or(|expected| {
+        matches!(source, ActionSource::Command { command_id } if command_id == expected.get())
+    })
+}
+
 // Use the individual event sequence even when several updates share a commit.
 async fn match_event(
     mut events: broadcast::Receiver<PublishedEvent>,
@@ -1284,6 +1324,23 @@ async fn match_event(
                 outcome
             }
             (
+                Condition::WalkingStarted { command_id },
+                StateUpdate::Movement(MovementUpdate::Started {
+                    source,
+                    current,
+                    destination,
+                }),
+            ) if command_matches(*command_id, source.into()) => Outcome::WalkingStarted {
+                source: source.into(),
+                current: current.into(),
+                destination: destination.map(Into::into),
+            },
+            (Condition::WalkingRouteChanged { command_id }, StateUpdate::PlannedRoute(route))
+                if command_matches(*command_id, route.source.into()) =>
+            {
+                Outcome::WalkingRouteChanged((&route).into())
+            }
+            (
                 Condition::WalkingObstructed { command_id },
                 StateUpdate::Movement(MovementUpdate::Obstructed {
                     source,
@@ -1296,9 +1353,7 @@ async fn match_event(
                 }),
             ) => {
                 let source = ActionSource::from(source);
-                if let Some(expected) = command_id
-                    && !matches!(source, ActionSource::Command { command_id } if command_id == expected.get())
-                {
+                if !command_matches(*command_id, source) {
                     continue;
                 }
                 Outcome::WalkingObstructed {
@@ -1322,9 +1377,7 @@ async fn match_event(
                 }),
             ) => {
                 let source = ActionSource::from(source);
-                if let Some(expected) = command_id
-                    && !matches!(source, ActionSource::Command { command_id } if command_id == expected.get())
-                {
+                if !command_matches(*command_id, source) {
                     continue;
                 }
                 Outcome::WalkingStopped {
@@ -1421,6 +1474,8 @@ async fn observe(
         if matches!(
             condition,
             Condition::Arrived { .. }
+                | Condition::TileOccupied(_)
+                | Condition::TileUnoccupied(_)
                 | Condition::ObjectInRange { .. }
                 | Condition::GroundItemAppeared(_)
                 | Condition::GroundItemDisappeared(_)
@@ -1476,7 +1531,9 @@ pub(super) async fn run(
     let state = &server.state;
     let events = matches!(
         args.condition,
-        Condition::WalkingStopped { .. }
+        Condition::WalkingStarted { .. }
+            | Condition::WalkingRouteChanged { .. }
+            | Condition::WalkingStopped { .. }
             | Condition::WalkingObstructed { .. }
             | Condition::GroundItemAppeared(_)
             | Condition::GroundItemDisappeared(_)

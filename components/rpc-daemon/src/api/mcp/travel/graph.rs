@@ -1,14 +1,16 @@
 //! Only explicitly reviewed, directed crossings belong in the route graph.
 
 use super::{ApiError, Position, conflict, storage::Document};
+use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MAX_EXITS: usize = 4096;
 const MAX_HOPS: usize = 32;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline)]
 pub(in crate::api::mcp) struct Gateway {
     pub(super) approach: Position,
     pub(super) exit: Position,
@@ -48,6 +50,21 @@ impl Document for Graph {
 }
 
 impl Graph {
+    pub(super) fn remove(&mut self, pid: u32, expected: Gateway) -> Result<Gateway, ApiError> {
+        let index = self
+            .exits
+            .iter()
+            .position(|gate| *gate == expected)
+            .ok_or_else(|| {
+                conflict(
+                    pid,
+                    "stale_gateway",
+                    "No exact match. Review get_map_exits again",
+                )
+            })?;
+        Ok(self.exits.remove(index))
+    }
+
     pub(super) fn insert(&mut self, pid: u32, gateway: Gateway) -> Result<(), ApiError> {
         if !gateway.valid() {
             return Err(conflict(
@@ -83,6 +100,36 @@ impl Graph {
     }
 }
 
+// The first incoming gateway discovered for each map gives the shortest
+// route in recording order. Use the same traversal for planning and listing.
+fn paths(from: u32, exits: &[Gateway]) -> BTreeMap<u32, (usize, Gateway)> {
+    let mut outgoing = BTreeMap::<_, Vec<_>>::new();
+    for exit in exits {
+        outgoing.entry(exit.exit.map_id).or_default().push(*exit);
+    }
+    let mut queue = VecDeque::from([(from, 0)]);
+    let mut reached = BTreeMap::new();
+    while let Some((map, depth)) = queue.pop_front() {
+        for exit in outgoing.remove(&map).unwrap_or_default() {
+            let next = exit.arrival.map_id;
+            if next != from && !reached.contains_key(&next) {
+                reached.insert(next, (depth + 1, exit));
+                queue.push_back((next, depth + 1));
+            }
+        }
+    }
+    reached
+}
+
+pub(super) fn reachable(from: u32, exits: &[Gateway]) -> Vec<(usize, u32)> {
+    let mut destinations = paths(from, exits)
+        .into_iter()
+        .filter_map(|(map, (hops, _))| (hops <= MAX_HOPS).then_some((hops, map)))
+        .collect::<Vec<_>>();
+    destinations.sort_unstable();
+    destinations
+}
+
 /// Fewest recorded map crossings. The client checks terrain and dynamic
 /// obstruction separately on each map. Recording order breaks ties.
 pub(super) fn route(
@@ -91,28 +138,11 @@ pub(super) fn route(
     to: u32,
     exits: &[Gateway],
 ) -> Result<Vec<Gateway>, ApiError> {
-    let mut outgoing = BTreeMap::<_, Vec<_>>::new();
-    for exit in exits {
-        outgoing.entry(exit.exit.map_id).or_default().push(*exit);
-    }
-    let mut queue = VecDeque::from([from]);
-    let mut reached = BTreeMap::new();
-    while let Some(map) = queue.pop_front() {
-        if map == to {
-            break;
-        }
-        for exit in outgoing.remove(&map).unwrap_or_default() {
-            let next = exit.arrival.map_id;
-            if next != from && !reached.contains_key(&next) {
-                reached.insert(next, exit);
-                queue.push_back(next);
-            }
-        }
-    }
+    let reached = paths(from, exits);
     let mut path = Vec::new();
     let mut map = to;
     while map != from {
-        let exit = reached
+        let (_, exit) = reached
             .get(&map)
             .ok_or_else(|| conflict(pid, "no_travel_route", "No confirmed route to this map"))?;
         if path.len() >= MAX_HOPS {
@@ -167,6 +197,9 @@ mod tests {
         let chain = (0..33)
             .map(|from| edge(from, from + 1, 1))
             .collect::<Vec<_>>();
+        assert_eq!(reachable(1, &[c, b, a]), [(1, 2), (2, 3)]);
+        assert_eq!(reachable(1, &[c, b, a, shortcut]), [(1, 2), (1, 3)]);
+        assert_eq!(reachable(0, &chain).last(), Some(&(32, 32)));
         assert_eq!(route(1, 0, 32, &chain).unwrap().len(), 32);
         assert!(route(1, 0, 33, &chain).is_err());
     }
@@ -198,8 +231,17 @@ mod tests {
         );
         let reopened = Store::<Graph>::at(path.clone());
         assert_eq!(reopened.read(1).await.unwrap().exits, [a, b]);
+        let stale = Gateway {
+            delayed: false,
+            ..b
+        };
+        assert!(store.update(1, move |g| g.remove(1, stale)).await.is_err());
+        assert_eq!(reopened.read(1).await.unwrap().exits, [a, b]);
+        assert_eq!(store.update(1, move |g| g.remove(1, b)).await.unwrap(), b);
+        assert_eq!(reopened.read(1).await.unwrap().exits, [a]);
         fs::write(&path, b"broken").unwrap();
         assert!(store.update(1, move |g| g.insert(1, a)).await.is_err());
+        assert!(store.update(1, move |g| g.remove(1, a)).await.is_err());
         assert_eq!(fs::read(&path).unwrap(), b"broken");
         assert!(!path.with_extension("tmp").exists());
         fs::remove_dir_all(root).unwrap();

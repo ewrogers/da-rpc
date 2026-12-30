@@ -197,7 +197,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 83);
+    assert_eq!(tools.len(), 87);
     for old in [
         "interact",
         "dismiss_dialog",
@@ -218,6 +218,8 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_bank_prompt",
         "plan_travel",
         "get_map_exits",
+        "get_reachable_maps",
+        "get_tile_info",
         "get_waypoints",
         "get_travel_status",
         "get_eligible_inventory_items",
@@ -425,7 +427,21 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(schema["oneOf"].as_array().unwrap().len(), 2);
         assert!(schema["properties"]["waypoint"].is_object());
     }
-    for tool in ["record_map_exit", "travel_to"] {
+    assert_eq!(
+        find("delete_map_exit")["annotations"]["destructiveHint"],
+        true
+    );
+    let gateway = &find("delete_map_exit")["inputSchema"]["properties"]["gateway"];
+    assert_eq!(gateway["required"], json!(["approach", "exit", "arrival"]));
+    let route = &find("walk_route")["inputSchema"]["properties"]["tiles"];
+    assert_eq!(route["minItems"], 1);
+    assert_eq!(route["maxItems"], 256);
+    for tool in [
+        "record_map_exit",
+        "travel_to",
+        "walk_route",
+        "delete_map_exit",
+    ] {
         assert_eq!(find(tool)["annotations"]["readOnlyHint"], false);
         assert_eq!(find(tool)["annotations"]["idempotentHint"], false);
     }
@@ -441,7 +457,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         json!(["y"])
     );
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 81);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 85);
     for old in [
         "emoted",
         "pickup_failed",
@@ -515,7 +531,18 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     }
     assert!(condition("map_exit_recorded")["properties"]["probe_id"].is_object());
     assert!(condition("walking_obstructed")["properties"]["command_id"].is_object());
-    assert!(condition("walking_stopped")["properties"]["command_id"].is_object());
+    for name in [
+        "walking_stopped",
+        "walking_started",
+        "walking_route_changed",
+    ] {
+        assert_eq!(condition(name)["properties"]["command_id"]["minimum"], 1);
+    }
+    for name in ["tile_occupied", "tile_unoccupied"] {
+        for axis in ["x", "y"] {
+            assert_eq!(condition(name)["properties"][axis]["minimum"], 0);
+        }
+    }
     assert!(condition("object_disappeared")["properties"]["object_id"].is_object());
     for name in [
         "ground_item_appeared",

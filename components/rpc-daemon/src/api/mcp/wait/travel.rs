@@ -43,9 +43,11 @@ pub(super) async fn run(
 ) -> Result<(EventObservation, Outcome), ApiError> {
     let id = match condition {
         Condition::MapExitRecorded { probe_id } => *probe_id,
-        Condition::TravelCompleted { travel_id } | Condition::TravelFailed { travel_id } => {
-            *travel_id
-        }
+        Condition::TravelCompleted { travel_id }
+        | Condition::TravelFailed { travel_id }
+        | Condition::TravelLegCompleted { travel_id, .. }
+        | Condition::TravelWaitingAtExit { travel_id, .. }
+        | Condition::TravelCancelled { travel_id } => *travel_id,
         _ => return std::future::pending().await,
     };
     let matches = |report: &Report| {
@@ -54,15 +56,24 @@ pub(super) async fn run(
         }
         let actual = match (condition, &report.notice) {
             (Condition::MapExitRecorded { .. }, Notice::Recorded(r)) => r.probe_id,
+            (Condition::MapExitRecorded { .. }, _) => return false,
+            (Condition::TravelLegCompleted { leg, .. }, Notice::LegCompleted(r))
+            | (Condition::TravelWaitingAtExit { leg, .. }, Notice::WaitingAtExit(r))
+                if leg.is_none_or(|n| usize::from(n.get()) == r.leg) =>
+            {
+                r.travel_id
+            }
             (Condition::TravelCompleted { .. }, Notice::Completed(r)) => r.travel_id,
             (Condition::TravelFailed { .. }, Notice::Failed(r)) => r.travel_id,
-            (Condition::TravelCompleted { .. }, Notice::Failed(r)) if id.is_some() => r.travel_id,
-            (Condition::TravelFailed { .. }, Notice::Completed(r)) if id.is_some() => r.travel_id,
+            (Condition::TravelCancelled { .. }, Notice::Failed(r)) if r.cancelled() => r.travel_id,
+            // A specific trip cannot produce any more milestones once it ends.
+            (_, Notice::Completed(r)) if id.is_some() => r.travel_id,
+            (_, Notice::Failed(r)) if id.is_some() => r.travel_id,
             _ => return false,
         };
         id.is_none_or(|expected| expected.get() == actual)
     };
-    let (mut recent, mut events) = server.travel.subscribe(|r| id.is_some() && matches(r));
+    let (mut recent, mut events) = server.travel.subscribe(identity, id.is_some(), matches);
     loop {
         let report = match recent.take() {
             Some(report) => report,
@@ -76,7 +87,14 @@ pub(super) async fn run(
         }
         let outcome = match report.notice {
             Notice::Recorded(r) => Outcome::MapExitRecorded(r),
-            Notice::Completed(_) if matches!(condition, Condition::TravelFailed { .. }) => {
+            Notice::LegCompleted(r) => Outcome::TravelLegCompleted(r),
+            Notice::WaitingAtExit(r) => Outcome::TravelWaitingAtExit(r),
+            Notice::Failed(r)
+                if r.cancelled() && matches!(condition, Condition::TravelCancelled { .. }) =>
+            {
+                Outcome::TravelCancelled(r)
+            }
+            Notice::Completed(_) if !matches!(condition, Condition::TravelCompleted { .. }) => {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "travel_completed",
@@ -84,7 +102,7 @@ pub(super) async fn run(
                     Some(identity.pid),
                 ));
             }
-            Notice::Failed(r) if matches!(condition, Condition::TravelCompleted { .. }) => {
+            Notice::Failed(r) if !matches!(condition, Condition::TravelFailed { .. }) => {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "travel_failed",

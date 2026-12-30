@@ -50,7 +50,7 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    num::{NonZeroU32, NonZeroU64},
+    num::{NonZeroU8, NonZeroU32, NonZeroU64},
     sync::Arc,
     time::Duration,
 };
@@ -97,6 +97,13 @@ enum Condition {
         #[schemars(range(min = 0))]
         y: i32,
     },
+    /// Stopped on this named tile, even across a map change. Resolve once when the wait starts.
+    WaypointReached {
+        #[schemars(length(min = 1, max = 64))]
+        waypoint: String,
+        #[serde(skip)]
+        position: Option<super::travel::Position>,
+    },
     /// Next walk stop event. Optionally require that the walk belongs to this command.
     WalkingStopped { command_id: Option<NonZeroU32> },
     /// Next obstruction event, optionally for a specific movement command.
@@ -107,6 +114,20 @@ enum Condition {
     FieldDestinationAvailable(travel::MapFilter),
     /// A probe has been explicitly confirmed and saved. Omit probe_id for the next event.
     MapExitRecorded { probe_id: Option<NonZeroU64> },
+    /// Verified crossing or final walk. Legs are numbered from 1. Supply travel_id for replay.
+    TravelLegCompleted {
+        travel_id: Option<NonZeroU64>,
+        #[schemars(range(max = 33))]
+        leg: Option<NonZeroU8>,
+    },
+    /// Stopped on a confirmed timed doorway. Supply travel_id for replay.
+    TravelWaitingAtExit {
+        travel_id: Option<NonZeroU64>,
+        #[schemars(range(max = 32))]
+        leg: Option<NonZeroU8>,
+    },
+    /// Trip explicitly cancelled with stop_walking. Supply travel_id for replay.
+    TravelCancelled { travel_id: Option<NonZeroU64> },
     /// Trip reached the requested destination. Supply travel_id to include a recent result.
     TravelCompleted { travel_id: Option<NonZeroU64> },
     /// Trip ended unsuccessfully. Supply travel_id to include a recent result.
@@ -378,7 +399,15 @@ enum Outcome {
         x: u16,
         y: u16,
     },
+    WaypointReached {
+        waypoint: String,
+        #[serde(flatten)]
+        position: super::travel::Position,
+    },
     MapExitRecorded(super::travel::Recorded),
+    TravelLegCompleted(super::travel::Progress),
+    TravelWaitingAtExit(super::travel::Progress),
+    TravelCancelled(super::travel::Failed),
     TravelCompleted(super::travel::Completed),
     TravelFailed(super::travel::Failed),
     FieldMapOpened {
@@ -611,6 +640,12 @@ impl Condition {
             ));
         }
         match *self {
+            Self::TravelLegCompleted { leg: Some(n), .. } if n.get() > 33 => {
+                Err(invalid("leg must be between 1 and 33"))
+            }
+            Self::TravelWaitingAtExit { leg: Some(n), .. } if n.get() > 32 => {
+                Err(invalid("A gateway leg must be between 1 and 32"))
+            }
             Self::ShopItemAvailable { ref name, .. } | Self::BankItemAvailable { ref name, .. }
                 if name.trim().is_empty() || name.len() > 255 =>
             {
@@ -782,6 +817,17 @@ impl Condition {
                         y,
                     },
                 )
+            }
+            Self::WaypointReached {
+                ref waypoint,
+                position,
+            } => {
+                let position = position?;
+                (!character?.is_walking && super::travel::Position::read(current) == Some(position))
+                    .then(|| Outcome::WaypointReached {
+                        waypoint: waypoint.clone(),
+                        position,
+                    })
             }
             Self::MapEntered(ref filter) => {
                 let position = super::travel::Position::read(current)?;
@@ -1046,6 +1092,9 @@ impl Condition {
             Self::InGame {} => Some(Outcome::InGame),
             Self::WalkingStopped { .. }
             | Self::WalkingObstructed { .. }
+            | Self::TravelLegCompleted { .. }
+            | Self::TravelWaitingAtExit { .. }
+            | Self::TravelCancelled { .. }
             | Self::TravelCompleted { .. }
             | Self::TravelFailed { .. }
             | Self::MapExitRecorded { .. }
@@ -1322,6 +1371,7 @@ async fn match_event(
 }
 
 async fn observe(
+    server: &Server,
     mut changes: broadcast::Receiver<Arc<RegistrySnapshot>>,
     identity: ClientIdentity,
     condition: &Condition,
@@ -1329,6 +1379,17 @@ async fn observe(
     initial_merchant: Option<&MerchantContext>,
 ) -> Result<(EventObservation, Outcome), ApiError> {
     let pid = identity.pid;
+    let resolved;
+    let condition = if let Condition::WaypointReached { waypoint, .. } = condition {
+        let saved = super::travel::waypoint::resolve(server, pid, waypoint).await?;
+        resolved = Condition::WaypointReached {
+            waypoint: saved.name,
+            position: Some(saved.position),
+        };
+        &resolved
+    } else {
+        condition
+    };
     let starting_map = previous.as_deref().and_then(map_id);
     if let Some(initial) = previous.as_deref() {
         condition.validate(pid, initial)?;
@@ -1505,7 +1566,7 @@ pub(super) async fn run(
         () = context.ct.cancelled() => return Err(interrupted("Request cancelled")),
         () = tokio::time::sleep_until(deadline) => return Err(ApiError::new(
             StatusCode::GATEWAY_TIMEOUT, "wait_timeout", "Condition was not observed before the deadline", Some(pid))),
-        result = observe(changes, identity, &args.condition, initial, merchant.as_ref()) => result?,
+        result = observe(server, changes, identity, &args.condition, initial, merchant.as_ref()) => result?,
         result = event => result?,
         result = online::run(server, identity, &args.condition) => result?,
         result = travel::run(server, identity, &args.condition) => result?,

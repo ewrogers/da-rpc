@@ -50,7 +50,11 @@ use serde::{Deserialize, Serialize};
 use slots::{GetSlotLayout, Swap};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
-use travel::{GetMapExits, RecordMapExit, TravelTarget};
+use travel::{
+    GetMapExits, RecordMapExit, TravelTarget,
+    progress::{self, GetTravelStatus},
+    waypoint::{self, GetWaypoints, NamedWaypoint},
+};
 use wait::WaitFor;
 
 const MAX_MCP_BODY: usize = 64 * 1024;
@@ -1062,13 +1066,42 @@ impl Server {
         result(travel::exits(self, arg).await)
     }
 
-    /// Preview the fewest confirmed map crossings to a map ID and optional final tile. Does not walk.
+    /// Save the current stationary tile under a local name shared across clients.
+    /// Choose a tile clear of timed doorways. An existing name cannot move to a different tile.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = true
+    ))]
+    async fn save_waypoint(&self, Parameters(arg): Parameters<NamedWaypoint>) -> ToolResult {
+        result(waypoint::save(self, arg).await)
+    }
+
+    /// List saved waypoint names and positions, filtering by map ID and/or part of a name.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_waypoints(&self, Parameters(arg): Parameters<GetWaypoints>) -> ToolResult {
+        result(waypoint::list(self, arg).await)
+    }
+
+    /// Delete one local waypoint by exact name. Started trips and saved exits are unchanged.
+    #[tool(annotations(read_only_hint = false, destructive_hint = true))]
+    async fn delete_waypoint(&self, Parameters(arg): Parameters<NamedWaypoint>) -> ToolResult {
+        result(waypoint::delete(self, arg).await)
+    }
+
+    /// Read the active trip or latest result, including the current leg and timed doorway wait.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_travel_status(&self, Parameters(arg): Parameters<GetTravelStatus>) -> ToolResult {
+        result(progress::get(self, arg))
+    }
+
+    /// Preview the fewest confirmed crossings to a saved waypoint or map ID and optional tile.
     #[tool(annotations(read_only_hint = true))]
     async fn plan_travel(&self, Parameters(arg): Parameters<TravelTarget>) -> ToolResult {
         result(travel::plan(self, arg).await)
     }
 
-    /// Start a trip over confirmed gateways. Use travel_completed or travel_failed with the
+    /// Travel to a saved waypoint or map ID and optional tile. Use travel_completed or travel_failed with the
     /// returned travel_id. Use stop_walking to cancel the trip.
     #[tool(annotations(
         read_only_hint = false,

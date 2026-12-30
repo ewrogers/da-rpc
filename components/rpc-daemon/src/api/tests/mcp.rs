@@ -197,7 +197,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 79);
+    assert_eq!(tools.len(), 83);
     let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
     for name in [
         "get_shop_items",
@@ -205,6 +205,8 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_bank_prompt",
         "plan_travel",
         "get_map_exits",
+        "get_waypoints",
+        "get_travel_status",
         "get_eligible_items",
         "get_repair_quote",
         "get_sell_quote",
@@ -399,6 +401,17 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(nearby["properties"]["types"]["minItems"], 1);
     assert_eq!(nearby["properties"]["types"]["maxItems"], 4);
     assert_eq!(nearby["additionalProperties"], false);
+    assert_eq!(
+        find("delete_waypoint")["annotations"]["destructiveHint"],
+        true
+    );
+    assert_eq!(find("save_waypoint")["annotations"]["idempotentHint"], true);
+    for tool in ["plan_travel", "travel_to"] {
+        let schema = &find(tool)["inputSchema"];
+        assert_eq!(schema["required"], json!(["client"]));
+        assert_eq!(schema["oneOf"].as_array().unwrap().len(), 2);
+        assert!(schema["properties"]["waypoint"].is_object());
+    }
     for tool in ["record_map_exit", "travel_to"] {
         assert_eq!(find(tool)["annotations"]["readOnlyHint"], false);
         assert_eq!(find(tool)["annotations"]["idempotentHint"], false);
@@ -415,7 +428,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         json!(["y"])
     );
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 77);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 81);
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -460,7 +473,16 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert!(condition(name)["properties"]["name"].is_object());
         assert!(condition(name)["properties"]["map_id"].is_object());
     }
-    for name in ["travel_completed", "travel_failed"] {
+    let waypoint = &condition("waypoint_reached")["properties"];
+    assert!(waypoint["waypoint"].is_object());
+    assert!(waypoint.get("position").is_none());
+    for name in [
+        "travel_completed",
+        "travel_failed",
+        "travel_cancelled",
+        "travel_leg_completed",
+        "travel_waiting_at_exit",
+    ] {
         assert!(condition(name)["properties"]["travel_id"].is_object());
     }
     assert!(condition("map_exit_recorded")["properties"]["probe_id"].is_object());

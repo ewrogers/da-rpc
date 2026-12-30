@@ -93,7 +93,9 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`walk_step`](#move-and-face-an-object) | One cardinal step in the supplied `direction` |
 | [`walk_to_object`, `face_object`](#move-and-face-an-object) | Approach or face a visible object by ID |
 | [`record_map_exit`, `get_map_exits`](#record-a-gateway) | Test one adjacent crossing, confirm a permanent gateway or list saved exits |
-| [`plan_travel`, `travel_to`](#travel-between-maps) | Preview or follow confirmed gateways to another map and optional tile |
+| [`save_waypoint`, `get_waypoints`, `delete_waypoint`](#save-a-waypoint) | Save the current tile, find saved tiles or delete one by name |
+| [`plan_travel`, `travel_to`](#travel-between-maps) | Preview or follow a route to a waypoint or a map and optional tile |
+| [`get_travel_status`](#check-trip-progress) | Read the active leg, remaining crossings, doorway wait or trip result |
 | [`select_field_map`](#choose-a-field-map-destination) | Choose a destination on the active field map |
 | `walk_to` | Integer `x` and `y` use zero-based tiles within the current map. |
 | `stop_walking` | Cancel the active trip or probe and the current route. An accepted step can still finish. |
@@ -495,6 +497,37 @@ file across daemon restarts. It is limited to 4,096 crossings and 1 MiB.
 Use it only with worlds that share the same maps and gateways. Invalid data
 prevents loading or overwriting the file.
 
+## Save a waypoint
+
+Walk to a safe tile clear of any timed doorway and stop. Call `save_waypoint`
+with a name you will recognize. The daemon takes a fresh reading and checks
+that the same character is still stationary on the same tile.
+
+```json
+{"client":"42","name":"Bank counter"}
+```
+
+The result contains the saved `name` and a `position` with `map_id`, `x` and
+`y`. A waypoint describes a destination. Saving one never records how you
+reached it or adds a gateway.
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `get_waypoints` | `{"client":"42"}` | All saved entries in `waypoints` |
+| `get_waypoints` | `{"client":"42","map_id":3002,"name":"bank"}` | Entries matching both the map and the name substring. Either filter can be used alone. |
+| `delete_waypoint` | `{"client":"42","name":"Bank counter"}` | The removed entry. Requires the exact name. |
+
+Names are unique across maps and ignore ASCII case. Use 1 to 64 UTF-8 bytes
+without control characters or surrounding whitespace. Saving the same name
+at the same tile returns the existing entry. A different tile returns
+`waypoint_conflict`. Delete the old entry explicitly before reusing its
+name. An unknown name returns `waypoint_not_found`.
+
+The Windows user's clients share up to 512 entries in
+`%LOCALAPPDATA%\daRPC\waypoints.json` across daemon restarts. Use them only
+in worlds with the same maps. The daemon rejects invalid or oversized files
+(over 1 MiB) and leaves the file intact.
+
 ## Travel between maps
 
 Call `plan_travel` to preview the route without moving. Use the same arguments
@@ -510,8 +543,16 @@ doorway, include a nearby **safe final tile** to walk clear of the doorway.
 Remaining on the landing can take the character back to the previous map
 after the trip finishes.
 
-The plan includes `start`, the requested `map_id`, optional `destination` and
-ordered `gateways`. It minimizes
+To use a saved tile, supply `waypoint` alone with the client selector.
+Both `plan_travel` and `travel_to` resolve the name when called. A trip
+keeps its original destination if the name is later deleted or reused.
+
+```json
+{"client":"42","waypoint":"Bank counter"}
+```
+
+The plan includes `start`, the requested `map_id`, optional `destination`,
+the saved `waypoint` name when supplied and ordered `gateways`. It minimizes
 the number of crossings, breaking ties in recording order. A same-map trip
 needs no gateways. A missing connection returns `no_travel_route`. Trips
 are limited to 32 crossings. The preview cannot check terrain, obstructions
@@ -542,6 +583,39 @@ and 32 can run across the daemon. Closing the MCP connection or timing out a
 wait leaves a trip running. Use `stop_walking` to cancel it and the client's
 current route. A previously submitted walk can outlive a failed trip. Check
 `get_character` before issuing another movement command.
+
+## Check trip progress
+
+Call `get_travel_status` with `{"client":"42"}` to see the active trip or
+the most recent finished trip. The state is `idle` when neither exists.
+A gateway probe never counts as a trip. To look up one trip, pass its ID
+as well. An unknown or expired ID returns `travel_not_found`.
+
+```json
+{"client":"42","travel_id":124}
+```
+
+A `running` trip reports its `plan`, current `position`, `current_leg`,
+`total_legs`, `completed_legs`, `remaining_crossings`, `current_gateway` and
+`phase`. Each gateway counts as one leg, including the walk to its approach.
+A separate final walk adds one leg. Legs start at 1. A trip that starts at
+its destination has zero legs.
+
+The phase starts at `starting`. During a crossing it can show
+`approaching_exit`, `crossing`, `waiting_at_exit` or `settling`. The
+`waiting_at_exit` flag turns true only after a confirmed stop on the exit
+tile of a delayed gateway. Allow the doorway to transport the character
+without sending another step. The final walk uses `walking_to_destination`.
+
+Finished trips report `completed`, `failed` or `cancelled` and keep their
+last position even if the character moves later. A failed or cancelled trip
+includes `error.reason` and `error.message`.
+
+To wait for a specific crossing, pass the trip ID and leg to `wait_for`.
+
+```json
+{"client":"42","condition":"travel_leg_completed","travel_id":124,"leg":1,"timeout_ms":60000}
+```
 
 ## Choose a field map destination
 
@@ -1239,6 +1313,10 @@ already have advanced.
 | `exchange_cancelled` | The next cancelled exchange. Includes the server `message`. |
 | `map_entered` | The character has a confirmed position on the requested map, including immediately. Supply `map_id`, an exact `name` ignoring ASCII case, or both. Returns `map_id`, `name`, `x` and `y` regardless of how the character arrived. |
 | `map_exit_recorded` | A gateway was confirmed and saved. Optional `probe_id`. Returns `probe_id` and `gateway`. |
+| `waypoint_reached` | Stopped on the saved `waypoint`, including immediately or after a map change. Resolves the name once when the wait begins. Returns `waypoint`, `map_id`, `x` and `y`. No trip is required. |
+| `travel_leg_completed` | Verified a gateway landing or final walk. Optional `travel_id` and `leg` (1 to 33). Returns `travel_id`, `leg`, `total_legs`, `remaining_crossings`, `position` and `gateway` (null for a final walk). |
+| `travel_waiting_at_exit` | A trip stopped on a delayed gateway and awaits transport. Optional `travel_id` and `leg` (1 to 32). Returns the same fields as `travel_leg_completed` with the exit position. |
+| `travel_cancelled` | `stop_walking` cancelled a trip. Optional `travel_id`. Returns `travel_id`, `reason` and `message`. Other failures do not match. |
 | `travel_completed` | A trip succeeded. Optional `travel_id`. Returns `travel_id` and the final `position`. |
 | `travel_failed` | A trip failed or was cancelled. Optional `travel_id`. Returns `travel_id`, `reason` and `message`. |
 | `map_changed` | A known starting map ID changes. Returns `previous_map_id` and `map_id`. |
@@ -1319,12 +1397,15 @@ check the latest position with `get_character`.
 Client events have no replay. Use a PID before login. Each wait stays with
 the selected process and DLL instance, even when selected by name.
 
-For `map_exit_recorded`, `travel_completed` and `travel_failed`, omit the ID to
-wait for the next matching result. Supplying an ID also checks the last 64
-confirmations and trip results shared across the daemon, filtered to this
-client instance. A trip that ended with the opposite outcome returns that
-outcome as an error immediately. Pending probes and recent results expire
-when the daemon stops.
+For `map_exit_recorded` and the `travel_*` conditions, omit the ID to wait for
+the next matching event. With an ID, the daemon also checks the active trip
+and the last 64 confirmations and finished trips shared across the daemon,
+filtered to this client instance. A leg or doorway wait can replay the first
+matching event even if the trip later failed. Specify `leg` to select a later
+event. If the trip ended without the requested event, the wait immediately
+returns `travel_completed` or `travel_failed` as an error. Use
+`get_travel_status` to check whether a doorway wait is still active.
+Pending probes, trip progress and recent results expire when the daemon stops.
 
 The daemon listens asynchronously for committed observations and events.
 Equipment and durability waits share at most one snapshot request per
@@ -1422,9 +1503,11 @@ character data out of logs and test fixtures.
 
 To check travel, choose a safe permanent gateway with a known way back.
 Follow [Record a gateway](#record-a-gateway). Check that the probe alone
-leaves `get_map_exits` unchanged, then verify the confirmed direction. Return
-manually and compare the plan with the saved crossing. Run `travel_to` and
-check the final position with `travel_completed`. Use the synthetic tests
+leaves `get_map_exits` unchanged, then verify the confirmed direction. Walk
+to a safe tile beyond the landing and save a test waypoint. Return manually
+and compare the waypoint plan with the saved crossing. Run `travel_to`,
+check `get_travel_status` and wait for `travel_completed` and
+`waypoint_reached`. Delete only the test waypoint. Use the synthetic tests
 for competing actions, teleports, blocked steps and unexpected landings.
 
 To check groups on two test clients you control, start with both solo

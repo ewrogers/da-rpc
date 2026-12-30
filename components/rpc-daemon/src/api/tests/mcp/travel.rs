@@ -1,3 +1,5 @@
+mod waypoints;
+
 use super::*;
 use crate::commands::CommandCall;
 use darpc_model::{
@@ -391,6 +393,16 @@ async fn plans_and_executes_two_crossings_and_a_final_walk() {
         client.commit(vec![started(), arrived(map + 1, 11, 22)]);
     }
     client.walk(WalkTarget::Destination { x: 13, y: 22 }).await;
+    let status = client.status().await;
+    assert_eq!(status["phase"], "walking_to_destination");
+    assert_eq!(status["current_leg"], 3);
+    assert_eq!(status["completed_legs"], 2);
+    assert_eq!(status["remaining_crossings"], 0);
+    for leg in [1, 2] {
+        let prior = client.tool("wait_for",json!({"condition":"travel_leg_completed","leg":leg,"travel_id":trip["travel_id"],"timeout_ms":200})).await;
+        assert_eq!(prior["position"]["map_id"], 3001 + leg, "{prior}");
+        assert_eq!(prior["remaining_crossings"], 2 - leg);
+    }
     let end = ModelTilePosition { x: 13, y: 22 };
     client.commit(vec![StateUpdate::Movement(MovementUpdate::Stopped {
         source: OURS,
@@ -407,6 +419,10 @@ async fn plans_and_executes_two_crossings_and_a_final_walk() {
         "{done}"
     );
     assert_eq!(done["travel_id"], trip["travel_id"]);
+    let last = client.tool("wait_for",json!({"condition":"travel_leg_completed","travel_id":trip["travel_id"],"leg":3,"timeout_ms":200})).await;
+    assert_eq!(last["position"], done["position"]);
+    assert!(last["gateway"].is_null());
+    assert_eq!(client.status().await["completed_legs"], 3);
 }
 
 #[tokio::test]
@@ -421,6 +437,17 @@ async fn wrong_landing_fails_before_another_command_and_does_not_replace_the_gat
     client.commit(vec![started(), arrived(3002, 12, 22)]);
     let failed = client.outcome("travel_failed", &trip["travel_id"]).await;
     assert_eq!(failed["reason"], "unexpected_landing", "{failed}");
+    assert_eq!(client.status().await["state"], "failed");
+    for kind in [
+        "travel_leg_completed",
+        "travel_cancelled",
+        "travel_waiting_at_exit",
+    ] {
+        assert_eq!(
+            client.outcome(kind, &trip["travel_id"]).await["error"]["code"],
+            "travel_failed"
+        );
+    }
     let opposite = client.outcome("travel_completed", &trip["travel_id"]).await;
     assert_eq!(opposite["error"]["code"], "travel_failed", "{opposite}");
     assert!(client.requests.try_recv().is_err());
@@ -537,6 +564,12 @@ async fn stop_walking_cancels_the_only_active_trip_for_that_client() {
     assert_eq!(stop["state"], "accepted", "{stop}");
     let failed = client.outcome("travel_failed", &trip["travel_id"]).await;
     assert_eq!(failed["reason"], "travel_cancelled", "{failed}");
+    let cancelled = client.outcome("travel_cancelled", &trip["travel_id"]).await;
+    assert_eq!(cancelled["condition"], "travel_cancelled", "{cancelled}");
+    let status = client.status().await;
+    assert_eq!(status["state"], "cancelled");
+    assert_eq!(status["completed_legs"], 0);
+    assert_eq!(status["error"]["reason"], "travel_cancelled");
     assert!(client.requests.try_recv().is_err());
 }
 
@@ -874,5 +907,10 @@ async fn leaving_the_landing_while_the_map_settles_prevents_a_follow_up_walk() {
         )
         .await;
     assert_eq!(result["reason"], "travel_state_changed", "{result}");
+    let prior = client
+        .outcome("travel_leg_completed", &trip["travel_id"])
+        .await;
+    assert_eq!(prior["position"], json!({"map_id":3002,"x":11,"y":22}));
+    assert_eq!(client.status().await["completed_legs"], 1);
     assert!(client.requests.try_recv().is_err());
 }

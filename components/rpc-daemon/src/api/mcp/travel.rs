@@ -1,13 +1,18 @@
 //! Opt-in gateway verification and travel over confirmed, one-way map links.
 
 mod graph;
+pub(super) mod progress;
+mod storage;
 mod walk;
+pub(super) mod waypoint;
 
 use super::{ApiError, ApiState, Destination, Server, commands, movement, snapshot, wait};
 use crate::{registry::ClientIdentity, state::prior_character, stream::EventObservation};
 use axum::http::StatusCode;
 use darpc_model::{ClientLifecycle, ClientSnapshot};
 pub(super) use graph::Gateway;
+pub(super) use progress::Progress;
+use progress::{Finished, Trip};
 use rmcp::{
     schemars,
     service::{RequestContext, RoleServer},
@@ -145,11 +150,20 @@ pub(super) struct Exits {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(extend("dependentRequired" = {"x":["y"],"y":["x"]}))]
+#[schemars(extend(
+    "dependentRequired" = {"x":["y"],"y":["x"]},
+    "oneOf" = [
+        {"required":["map_id"],"not":{"required":["waypoint"]}},
+        {"required":["waypoint"],"not":{"anyOf":[{"required":["map_id"]},{"required":["x"]},{"required":["y"]}]}}
+    ]
+))]
 pub(super) struct TravelTarget {
     client: String,
-    /// Destination map ID.
-    map_id: u16,
+    /// Destination map ID. Omit when using a waypoint.
+    map_id: Option<u16>,
+    /// Exact saved waypoint name. Omit map_id, x and y.
+    #[schemars(length(min = 1, max = 64))]
+    waypoint: Option<String>,
     /// Optional final zero-based tile. Supply both x and y.
     x: Option<u16>,
     y: Option<u16>,
@@ -158,6 +172,8 @@ pub(super) struct TravelTarget {
 #[derive(Clone, Serialize)]
 pub(super) struct Plan {
     start: Position,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waypoint: Option<String>,
     map_id: u32,
     destination: Option<Destination>,
     gateways: Vec<Gateway>,
@@ -191,6 +207,8 @@ pub(super) struct Recorded {
 #[derive(Clone, Debug)]
 pub(super) enum Notice {
     Recorded(Recorded),
+    LegCompleted(Progress),
+    WaitingAtExit(Progress),
     Completed(Completed),
     Failed(Failed),
 }
@@ -211,17 +229,23 @@ struct Candidate {
     world: u32,
 }
 
+struct Active {
+    stop: watch::Sender<bool>,
+    trip: Option<Trip>,
+}
+
 #[derive(Default)]
 struct Sessions {
     next: u64,
-    active: BTreeMap<ClientIdentity, watch::Sender<bool>>,
+    active: BTreeMap<ClientIdentity, Active>,
     pending: BTreeMap<ClientIdentity, Candidate>,
-    recent: VecDeque<Report>,
+    recent: VecDeque<Finished>,
 }
 
 #[derive(Clone)]
 pub(super) struct Travel {
-    store: graph::Store,
+    store: storage::Store<graph::Graph>,
+    waypoints: storage::Store<waypoint::Waypoints>,
     sessions: Arc<Mutex<Sessions>>,
     reports: broadcast::Sender<Report>,
 }
@@ -229,12 +253,13 @@ pub(super) struct Travel {
 impl Default for Travel {
     fn default() -> Self {
         Self {
-            store: graph::Store::default(),
+            store: storage::Store::default(),
+            waypoints: storage::Store::default(),
             sessions: Arc::new(Mutex::new(Sessions {
                 next: chrono::Utc::now().timestamp_micros().unsigned_abs(),
                 ..Sessions::default()
             })),
-            reports: broadcast::channel(64).0,
+            reports: broadcast::channel(128).0,
         }
     }
 }
@@ -244,10 +269,14 @@ struct Permit {
     sessions: Arc<Mutex<Sessions>>,
     identity: ClientIdentity,
     cancel: watch::Receiver<bool>,
+    released: bool,
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
+        if self.released {
+            return;
+        }
         self.sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -263,7 +292,11 @@ impl Travel {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn reserve(&self, identity: ClientIdentity) -> Result<(u64, Permit), ApiError> {
+    fn reserve(
+        &self,
+        identity: ClientIdentity,
+        plan: Option<&Plan>,
+    ) -> Result<(u64, Permit), ApiError> {
         let mut sessions = self.sessions();
         if sessions.active.contains_key(&identity) || sessions.active.len() >= 32 {
             return Err(conflict(
@@ -273,25 +306,28 @@ impl Travel {
             ));
         }
         let (tx, cancel) = watch::channel(false);
-        sessions.active.insert(identity, tx);
         sessions.next += 1;
+        let trip = plan.map(|plan| Trip::new(sessions.next, plan));
+        sessions.active.insert(identity, Active { stop: tx, trip });
         Ok((
             sessions.next,
             Permit {
                 sessions: self.sessions.clone(),
                 identity,
                 cancel,
+                released: false,
             },
         ))
     }
 
     pub(super) fn cancel(&self, identity: ClientIdentity) {
-        if let Some(stop) = self.sessions().active.get(&identity) {
-            stop.send_replace(true);
+        if let Some(active) = self.sessions().active.get(&identity) {
+            active.stop.send_replace(true);
         }
     }
 
-    fn publish(&self, identity: ClientIdentity, snapshot: &ClientSnapshot, notice: Notice) {
+    fn finish(&self, mut permit: Permit, snapshot: &ClientSnapshot, notice: Notice) {
+        let identity = permit.identity;
         let report = Report {
             identity,
             observation: EventObservation::from_snapshot(identity.pid, identity, snapshot),
@@ -301,16 +337,51 @@ impl Travel {
         if sessions.recent.len() == 64 {
             sessions.recent.pop_front();
         }
-        sessions.recent.push_back(report.clone());
+        // Make the completed history visible and release the slot atomically.
+        let trip = sessions.active.remove(&identity).and_then(|a| a.trip);
+        permit.released = true;
+        let position = match &report.notice {
+            Notice::Completed(r) => Some(r.position),
+            _ => Position::read(snapshot),
+        };
+        sessions.recent.push_back(Finished {
+            report: report.clone(),
+            trip,
+            position,
+        });
         let _ = self.reports.send(report);
     }
 
     pub(super) fn subscribe(
         &self,
+        identity: ClientIdentity,
+        replay: bool,
         matches: impl Fn(&Report) -> bool,
     ) -> (Option<Report>, broadcast::Receiver<Report>) {
+        if !replay {
+            return (None, self.reports.subscribe());
+        }
         let sessions = self.sessions();
-        let recent = sessions.recent.iter().rev().find(|r| matches(r)).cloned();
+        // Search a trip's milestones before its terminal notice. A trip can fail
+        // after the requested leg was already completed.
+        let active = sessions
+            .active
+            .get(&identity)
+            .and_then(|a| a.trip.as_ref())
+            .into_iter()
+            .flat_map(|trip| &trip.milestones);
+        let finished = sessions
+            .recent
+            .iter()
+            .rev()
+            .filter(|done| done.report.identity == identity)
+            .flat_map(|done| {
+                done.trip
+                    .iter()
+                    .flat_map(|trip| &trip.milestones)
+                    .chain([&done.report])
+            });
+        let recent = active.chain(finished).find(|r| matches(r)).cloned();
         (recent, self.reports.subscribe())
     }
 }
@@ -321,7 +392,7 @@ pub(super) async fn exits(server: &Server, args: GetMapExits) -> Result<Exits, A
         Some(id) => u32::from(id),
         None => position(identity.pid, &snapshot)?.map_id,
     };
-    let mut exits = server.travel.store.access(identity.pid, None).await?;
+    let mut exits = server.travel.store.read(identity.pid).await?.exits;
     exits.retain(|e| e.exit.map_id == map_id);
     Ok(Exits { map_id, exits })
 }
@@ -335,7 +406,7 @@ pub(super) async fn record(
     let pid = identity.pid;
     let here = position(pid, &initial)?;
     let travel = &server.travel;
-    let (id, mut permit) = travel.reserve(identity)?;
+    let (id, mut permit) = travel.reserve(identity, None)?;
     match args.action {
         RecordingAction::Probe {
             map_id,
@@ -356,13 +427,14 @@ pub(super) async fn record(
             }
             movement::validate_destination(pid, &initial, exit.tile())?;
             travel.sessions().pending.remove(&identity);
-            let arrival = tokio::select! {
+            let landing = tokio::select! {
                 biased;
                 () = server.shutdown.clone().cancelled() => return Err(wait::stream_error(pid)),
                 () = context.ct.cancelled() => return Err(wait::stream_error(pid)),
                 _ = permit.cancel.changed() => return Err(conflict(pid,"travel_cancelled","Probe cancelled")),
                 result = walk::cross(server, identity, &initial, here, exit, delayed, None) => result?,
             };
+            let arrival = position(pid, &landing)?;
             let observed = current(&server.state, identity)?;
             let character = prior_character(Some(&initial), &observed)
                 .filter(|_| Position::read(&observed) == Some(arrival))
@@ -432,10 +504,13 @@ pub(super) async fn record(
                         )
                     })?
             };
-            travel.store.access(pid, Some(gateway)).await?;
+            travel
+                .store
+                .update(pid, move |graph| graph.insert(pid, gateway))
+                .await?;
             travel.sessions().pending.remove(&identity);
-            travel.publish(
-                identity,
+            travel.finish(
+                permit,
                 &initial,
                 Notice::Recorded(Recorded {
                     probe_id: probe_id.get(),
@@ -457,14 +532,31 @@ async fn prepare(
     let (identity, initial) = snapshot::resolve(&server.state, &target.client)?;
     let pid = identity.pid;
     let start = position(pid, &initial)?;
-    let map_id = target.map_id.into();
-    let destination = match (target.x, target.y) {
-        (None, None) => None,
-        (Some(x), Some(y)) => Some(Destination {
-            x: x.into(),
-            y: y.into(),
-        }),
-        _ => return Err(invalid(pid, "Supply x and y together")),
+    let (map_id, destination, waypoint) = match (target.map_id, target.x, target.y, target.waypoint)
+    {
+        (None, None, None, Some(name)) => {
+            let saved = waypoint::resolve(server, pid, &name).await?;
+            (
+                saved.position.map_id,
+                Some(saved.position.tile()),
+                Some(saved.name),
+            )
+        }
+        (Some(map), None, None, None) => (map.into(), None, None),
+        (Some(map), Some(x), Some(y), None) => (
+            map.into(),
+            Some(Destination {
+                x: x.into(),
+                y: y.into(),
+            }),
+            None,
+        ),
+        _ => {
+            return Err(invalid(
+                pid,
+                "Supply only waypoint, or map_id with optional x and y together",
+            ));
+        }
     };
     if let Some(tile) = destination
         && start.map_id == map_id
@@ -474,7 +566,7 @@ async fn prepare(
     let gateways = if start.map_id == map_id {
         Vec::new()
     } else {
-        let exits = server.travel.store.access(pid, None).await?;
+        let exits = server.travel.store.read(pid).await?.exits;
         graph::route(pid, start.map_id, map_id, &exits)?
     };
     Ok((
@@ -482,6 +574,7 @@ async fn prepare(
         initial,
         Plan {
             start,
+            waypoint,
             map_id,
             destination,
             gateways,
@@ -495,7 +588,7 @@ pub(super) async fn plan(server: &Server, target: TravelTarget) -> Result<Plan, 
 
 pub(super) async fn start(server: &Server, target: TravelTarget) -> Result<Started, ApiError> {
     let (identity, initial, plan) = prepare(server, target).await?;
-    let (travel_id, mut permit) = server.travel.reserve(identity)?;
+    let (travel_id, mut permit) = server.travel.reserve(identity, Some(&plan))?;
     server.travel.sessions().pending.remove(&identity);
     let server = server.clone();
     let job = plan.clone();
@@ -519,10 +612,8 @@ pub(super) async fn start(server: &Server, target: TravelTarget) -> Result<Start
                 message: error.body.error.message,
             }),
         };
-        // Release the client before a waiter can start its next trip.
-        drop(permit);
         if let Ok(latest) = current(&server.state, identity) {
-            server.travel.publish(identity, &latest, notice);
+            server.travel.finish(permit, &latest, notice);
         }
     });
     Ok(Started { travel_id, plan })

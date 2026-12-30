@@ -1,17 +1,10 @@
 //! Only explicitly reviewed, directed crossings belong in the route graph.
 
-use super::{ApiError, Position, conflict};
+use super::{ApiError, Position, conflict, storage::Document};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, VecDeque},
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const MAX_EXITS: usize = 4096;
-const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_HOPS: usize = 32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -36,37 +29,26 @@ impl Gateway {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Graph {
-    exits: Vec<Gateway>,
+pub(super) struct Graph {
+    pub(super) exits: Vec<Gateway>,
+}
+
+impl Document for Graph {
+    const FILE: &'static str = "map-exits.json";
+    const ERROR: &'static str = "gateway_store_unavailable";
+
+    fn valid(&self) -> bool {
+        let mut seen = BTreeSet::new();
+        self.exits.len() <= MAX_EXITS
+            && self
+                .exits
+                .iter()
+                .all(|e| e.valid() && seen.insert((e.approach, e.exit)))
+    }
 }
 
 impl Graph {
-    fn read(path: &Path) -> io::Result<Self> {
-        let file = match File::open(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(e),
-        };
-        let mut bytes = Vec::new();
-        file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        let invalid = || io::Error::from(io::ErrorKind::InvalidData);
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(invalid());
-        }
-        let graph: Self = serde_json::from_slice(&bytes)?;
-        let mut seen = std::collections::BTreeSet::new();
-        if graph.exits.len() > MAX_EXITS
-            || graph
-                .exits
-                .iter()
-                .any(|e| !e.valid() || !seen.insert((e.approach, e.exit)))
-        {
-            return Err(invalid());
-        }
-        Ok(graph)
-    }
-
-    fn insert(&mut self, pid: u32, gateway: Gateway) -> Result<(), ApiError> {
+    pub(super) fn insert(&mut self, pid: u32, gateway: Gateway) -> Result<(), ApiError> {
         if !gateway.valid() {
             return Err(conflict(
                 pid,
@@ -98,95 +80,6 @@ impl Graph {
         }
         self.exits.push(gateway);
         Ok(())
-    }
-}
-
-// Use an exclusive sibling file so concurrent daemons cannot both overwrite
-// the same previous graph. Re-read the latest graph after acquiring it.
-fn persist(pid: u32, path: &Path, gateway: Gateway) -> Result<(), ApiError> {
-    let failed = |_| storage_error(pid);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(failed)?;
-    }
-    let tmp = path.with_extension("tmp");
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&tmp)
-        .map_err(failed)?;
-    let result = (|| {
-        let mut graph = Graph::read(path).map_err(failed)?;
-        graph.insert(pid, gateway)?;
-        let bytes = serde_json::to_vec(&graph).map_err(|_| storage_error(pid))?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(storage_error(pid));
-        }
-        file.write_all(&bytes).map_err(failed)?;
-        file.sync_all().map_err(failed)?;
-        drop(file);
-        fs::rename(&tmp, path).map_err(failed)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
-}
-
-fn storage_error(pid: u32) -> ApiError {
-    conflict(
-        pid,
-        "gateway_store_unavailable",
-        "Check the local map exit file and its directory",
-    )
-}
-
-#[derive(Clone)]
-pub(super) struct Store {
-    path: Option<PathBuf>,
-    lock: Arc<Mutex<Graph>>,
-}
-
-impl Default for Store {
-    fn default() -> Self {
-        Self {
-            path: std::env::var_os("LOCALAPPDATA")
-                .filter(|_| !cfg!(test))
-                .map(|root| PathBuf::from(root).join("daRPC").join("map-exits.json")),
-            lock: Arc::default(),
-        }
-    }
-}
-
-impl Store {
-    // File I/O and serialization are off the async executor. Tests never touch
-    // the user's graph, including when run on the native Windows desktop.
-    pub(super) async fn access(
-        &self,
-        pid: u32,
-        add: Option<Gateway>,
-    ) -> Result<Vec<Gateway>, ApiError> {
-        let store = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut local = store.lock.lock().map_err(|_| storage_error(pid))?;
-            if let Some(path) = &store.path {
-                if let Some(gateway) = add {
-                    persist(pid, path, gateway)?;
-                    return Ok(Vec::new());
-                }
-                return Graph::read(path)
-                    .map(|g| g.exits)
-                    .map_err(|_| storage_error(pid));
-            }
-            if !cfg!(test) {
-                return Err(storage_error(pid));
-            }
-            if let Some(gateway) = add {
-                local.insert(pid, gateway)?;
-            }
-            Ok(local.exits.clone())
-        })
-        .await
-        .map_err(|_| storage_error(pid))?
     }
 }
 
@@ -278,8 +171,10 @@ mod tests {
         assert!(route(1, 0, 33, &chain).is_err());
     }
 
-    #[test]
-    fn persisted_crossings_survive_reopen_and_conflicts_do_not_overwrite_them() {
+    #[tokio::test]
+    async fn persisted_crossings_survive_reopen_and_conflicts_do_not_overwrite_them() {
+        use super::super::storage::Store;
+        use std::fs;
         let root = std::env::temp_dir().join(format!(
             "darpc-gateway-test-{}-{}",
             std::process::id(),
@@ -291,13 +186,20 @@ mod tests {
             delayed: true,
             ..edge(2, 1, 4)
         };
-        persist(1, &path, a).unwrap();
-        persist(1, &path, a).unwrap();
-        persist(1, &path, b).unwrap();
-        assert!(persist(1, &path, edge(1, 3, 8)).is_err());
-        assert_eq!(Graph::read(&path).unwrap().exits, [a, b]);
+        let store = Store::<Graph>::at(path.clone());
+        for gate in [a, a, b] {
+            store.update(1, move |g| g.insert(1, gate)).await.unwrap();
+        }
+        assert!(
+            store
+                .update(1, |g| g.insert(1, edge(1, 3, 8)))
+                .await
+                .is_err()
+        );
+        let reopened = Store::<Graph>::at(path.clone());
+        assert_eq!(reopened.read(1).await.unwrap().exits, [a, b]);
         fs::write(&path, b"broken").unwrap();
-        assert!(persist(1, &path, a).is_err());
+        assert!(store.update(1, move |g| g.insert(1, a)).await.is_err());
         assert_eq!(fs::read(&path).unwrap(), b"broken");
         assert!(!path.with_extension("tmp").exists());
         fs::remove_dir_all(root).unwrap();

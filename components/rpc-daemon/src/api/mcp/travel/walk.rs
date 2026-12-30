@@ -1,5 +1,6 @@
 //! Track the walk that was actually dispatched. A location change alone never verifies a gate.
 
+use super::progress::{Milestone, Phase};
 use super::{
     ApiError, ClientIdentity, ClientSnapshot, Plan, Position, Server, commands, conflict, current,
     movement, position, prior_character, wait,
@@ -12,6 +13,7 @@ use darpc_model::{
     ActionSource, ActionUpdate, MovementStopReason, MovementUpdate, SequenceNumber, StateUpdate,
     TilePosition,
 };
+use std::sync::Arc;
 use tokio::time::{Duration, Instant, sleep, timeout, timeout_at};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -76,6 +78,7 @@ pub(super) async fn execute(
     let mut here = plan.start;
     for (index, gate) in plan.gateways.iter().enumerate() {
         if here != gate.approach {
+            server.travel.phase(identity, Phase::ApproachingExit);
             walk(
                 server,
                 identity,
@@ -86,7 +89,8 @@ pub(super) async fn execute(
             )
             .await?;
         }
-        here = cross(
+        server.travel.phase(identity, Phase::Crossing);
+        let landing = cross(
             server,
             identity,
             initial,
@@ -96,6 +100,7 @@ pub(super) async fn execute(
             Some(gate.arrival),
         )
         .await?;
+        here = position(identity.pid, &landing)?;
         if here != gate.arrival {
             return Err(conflict(
                 identity.pid,
@@ -103,24 +108,23 @@ pub(super) async fn execute(
                 "The gateway led to an unexpected map or tile",
             ));
         }
+        server
+            .travel
+            .milestone(identity, &landing, Milestone::LegCompleted);
         // The map and landing update can precede the client enabling its
         // walker. Let the transition finish, then the next leg checks both
         // the retained and fresh position before submitting a single walk.
-        if index + 1 < plan.gateways.len()
-            || plan.destination.is_some_and(|tile| tile != here.tile())
-        {
+        if index + 1 < plan.gateways.len() || plan.final_walk().is_some() {
             sleep(MAP_SETTLE).await;
         }
     }
-    if let Some(tile) = plan.destination {
-        let destination = Position {
-            map_id: plan.map_id,
-            x: tile.x,
-            y: tile.y,
-        };
-        if here != destination {
-            here = walk(server, identity, initial, here, destination, LegKind::Walk).await?;
-        }
+    if let Some(destination) = plan.final_walk() {
+        server.travel.phase(identity, Phase::WalkingToDestination);
+        let landing = walk(server, identity, initial, here, destination, LegKind::Walk).await?;
+        here = destination;
+        server
+            .travel
+            .milestone(identity, &landing, Milestone::LegCompleted);
     }
     let latest = current(&server.state, identity)?;
     check(identity.pid, initial, &latest, here)?;
@@ -135,7 +139,7 @@ pub(super) async fn cross(
     exit: Position,
     delayed: bool,
     expected: Option<Position>,
-) -> Result<Position, ApiError> {
+) -> Result<Arc<ClientSnapshot>, ApiError> {
     let (limit, kind) = if delayed {
         (DELAYED_TIMEOUT, LegKind::DelayedGateway)
     } else {
@@ -162,7 +166,7 @@ async fn settle_walk(
     identity: ClientIdentity,
     initial: &ClientSnapshot,
     target: Position,
-) -> Result<Position, ApiError> {
+) -> Result<Arc<ClientSnapshot>, ApiError> {
     let pid = identity.pid;
     let deadline = Instant::now() + Duration::from_millis(900);
     loop {
@@ -184,7 +188,7 @@ async fn settle_walk(
         if Position::read(&fresh) == Some(target) && Position::read(&observed) == Some(target) {
             check(pid, initial, &fresh, target)?;
             check(pid, initial, &observed, target)?;
-            return Ok(target);
+            return Ok(observed);
         }
         if Instant::now() >= deadline {
             return Err(conflict(
@@ -204,7 +208,7 @@ async fn walk(
     from: Position,
     target: Position,
     kind: LegKind,
-) -> Result<Position, ApiError> {
+) -> Result<Arc<ClientSnapshot>, ApiError> {
     let state = &server.state;
     let pid = identity.pid;
     // Cover both the fresh read and the command. The crossing can already be
@@ -259,6 +263,7 @@ async fn walk(
         evidence: Evidence::None,
     };
     let step_deadline = Instant::now() + STEP_TIMEOUT;
+    let mut waiting_reported = false;
     loop {
         let next = wait::next_update(&mut events, identity, sequence);
         let update = if kind == LegKind::DelayedGateway && leg.evidence != Evidence::OnExit {
@@ -302,7 +307,20 @@ async fn walk(
                     "The observed landing is no longer current",
                 ));
             }
-            return Ok(arrival);
+            return Ok(observed);
+        }
+        if kind == LegKind::DelayedGateway && leg.evidence == Evidence::OnExit && !waiting_reported
+        {
+            let observed = current(state, identity)?;
+            if prior_character(Some(initial), &observed).is_some()
+                && Position::read(&observed) == Some(target)
+                && observed.character.as_ref().is_some_and(|ch| !ch.is_walking)
+            {
+                waiting_reported = true;
+                server
+                    .travel
+                    .milestone(identity, &observed, Milestone::WaitingAtExit);
+            }
         }
     }
 }

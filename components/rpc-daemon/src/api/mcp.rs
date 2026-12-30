@@ -4,6 +4,7 @@ mod bank;
 mod bulletin;
 mod capture;
 mod catalog;
+mod combat;
 mod compat;
 mod feedback;
 mod inventory;
@@ -786,6 +787,30 @@ impl Server {
     #[tool(annotations(read_only_hint = true))]
     fn get_nearby_objects(&self, Parameters(arg): Parameters<NearbyQuery>) -> ToolResult {
         result(nearby::read(&self.state, &arg))
+    }
+
+    /// Inspect one visible ID and its last observed remaining health percentage. Unknown health is null.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_object(&self, Parameters(q): Parameters<combat::ObjectQuery>) -> ToolResult {
+        result(combat::object(&self.state, q))
+    }
+
+    /// Recent damage meters, animations and visual effects, newest first. Defaults to 20 events.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_combat_events(&self, Parameters(q): Parameters<combat::EventQuery>) -> ToolResult {
+        result(combat::events(&self.state, q))
+    }
+
+    /// Lowest observed health percentage among visible players and monsters excluding self. Ties prefer nearer objects then lower IDs.
+    #[tool(annotations(read_only_hint = true))]
+    fn find_lowest_health_object(&self, Parameters(q): Parameters<combat::Lowest>) -> ToolResult {
+        result(combat::lowest(&self.state, q))
+    }
+
+    /// Other group members with visible player IDs and last observed health. Unknown readings are null.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_group_health(&self, Parameters(q): Parameters<Client>) -> ToolResult {
+        result(combat::group(&self.state, &q.client))
     }
 
     /// Request the server's Who list without opening its panel. Filters preserve server order and counts.

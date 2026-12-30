@@ -90,6 +90,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`check_walk_route`](#preview-a-walk) | Check an exact walk for blockers and unknown steps without moving |
 | [`get_tile_info`](#check-a-tile) | Observed objects, occupancy, waypoints and confirmed gateways on one tile |
 | [`look_at_tile`](#inspect-a-tile) | Server description of the tile ahead or at specific coordinates |
+| [`get_object`, `find_lowest_health_object`](#observe-combat) | Inspect one visible object or find the lowest observed health percentage within range |
+| [`get_combat_events`, `get_group_health`](#observe-combat) | Read recent damage meters, animations and visual effects or check other group members |
 | [`get_nearby_objects`](#read-nearby-objects) | Visible players, monsters, mundanes and items, with optional filters and profile detail |
 | [`talk_to_npc`, `get_dialog`, `respond_to_dialog`](#talk-to-an-npc) | Start a conversation, read the current NPC page, and answer it |
 | [`get_message_dialogs`, `dismiss_message_dialog`](#read-and-dismiss-message-popups) | Read message popups and dismiss one by revision and ID |
@@ -205,6 +207,74 @@ An unavailable collection is `null`. A known collection with no matches is
 Separate reads can span revisions. Compare `observation.revision` and
 `observation.event_sequence` within the same client instance before
 combining their results.
+
+## Observe combat
+
+Use `get_object` with a visible ID from `get_nearby_objects`. The result
+includes `observation`, `object`, cardinal tile `distance` and `health`.
+The object defaults to compact detail. Set `detail` to `full` for a cached
+player profile. An absent ID returns a null object. If the client has no
+object list, the tool returns `objects_unavailable`.
+
+```json
+{"client":"42","object_id":1843}
+```
+
+A null `health` means the daemon has no meter reading for this actor.
+A recorded zero is a known value. The server supplies **remaining health
+as a percentage** when a damage meter appears. This does not measure the
+amount of damage or identify the attacker. Healing can leave an old meter
+unchanged. Use `get_character` for your own current vitals.
+
+The `health` object contains `health_percent` (0 through 100),
+`observed_at_unix_ms` (daemon wall time in milliseconds since the Unix
+epoch), the client's `tick_ms` and the original `event_sequence`.
+These identify the reading even if the enclosing observation is newer.
+The daemon clears readings when actors leave view or are replaced, and
+when a replacement snapshot skips events that could have reused an ID.
+Changing maps or characters, disconnecting or restarting the daemon
+resets the observations. No tool requests a meter from the server.
+
+Use `find_lowest_health_object` to rank visible players and monsters by
+their last known percentages. It excludes self, items, mundanes and actors
+without a reading. Ties prefer the nearer tile, then the lower ID. The
+response has the same shape as `get_object`. No eligible match returns
+a null object. Omit `types` for both kinds or `max_distance` for the full
+visible area. Distance is inclusive.
+
+```json
+{"client":"42","types":["monster"],"max_distance":5}
+```
+
+Use `get_group_health` with just `client` to read the other roster members
+in group order. Each entry contains a name, object ID, distance and health.
+Players who cannot be uniquely matched by name in the visible set retain
+their roster entry with null readings. An unavailable roster returns
+`members: null`, while a known solo roster returns an empty array.
+
+Use `get_combat_events` to read up to 100 events from the last 256 retained
+for this client, newest first. The default limit is 20. Both filters are
+optional and apply before the limit. The object ID selects the target.
+History can include actors that have since left view.
+
+```json
+{"client":"42","object_id":1843,"kind":"damage","limit":5}
+```
+
+| Kind | Additional fields |
+| --- | --- |
+| `damage` | Remaining `health_percent` |
+| `animation` | Body `animation` number and `initial_duration_ms`, the initial timer value |
+| `effect` | Visual `effect` number, optional `source_id` and optional fallback `frame_interval_ms` |
+
+Animations and effects can occur outside combat. An effect on an object
+does not establish that a status effect is active. For a future event,
+use `wait_for`. For example, to wait for a group member below 40 percent,
+use the following arguments.
+
+```json
+{"client":"42","condition":"group_member_health_below","threshold":40,"timeout_ms":10000}
+```
 
 ## Find and inspect players
 
@@ -1749,6 +1819,12 @@ already have advanced.
 | `legend_mark_removed` | The next removal from your legend. Returns the removed `mark`. Optionally filter by `tag`. |
 | `object_appeared` | With `object_id`, matches when that object is visible. Omit it to wait for any newly visible ID. Returns `object_id`. |
 | `object_disappeared` | With `object_id`, matches when the ID is absent from a known view, including immediately. Omit it to detect a previously visible ID leaving view. Returns `object_id`. An unavailable view cannot confirm absence. |
+| `object_damaged` | Next damage meter. Optionally filter by target `object_id`. Returns remaining `health_percent`. |
+| `object_animation` | Next body animation. Optional `object_id` and `animation` filters. |
+| `object_effect` | Next visual effect. Optional target `object_id`, `effect` and `source_id` filters. |
+| `object_health_above`, `object_health_below` | Required `object_id` and percentage `threshold` from 0 through 100. Matches a known reading strictly above or below the threshold, including immediately. |
+| `object_health_full` | Required `object_id`. Matches an observed 100 percent, including immediately. |
+| `group_member_health_below` | Required percentage `threshold`. Matches another visible member with a known reading strictly below it, including immediately. Optional exact `name` ignoring ASCII case. |
 | `object_moved` | Required `object_id`. The same observed object changes tiles on the starting map. Returns `previous` and `current` coordinates. |
 | `object_out_of_range` | Required `object_id`, optional `distance` (default 1). Matches immediately or when visible separation exceeds that distance. Disappearance does not count. |
 | `route_recording_started` | Recording began at the initial tile. |

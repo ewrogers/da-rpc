@@ -10,6 +10,7 @@ use serde_json::json;
 mod abilities;
 mod bulletin;
 mod catalog;
+mod combat;
 mod dialogs;
 mod exchange;
 mod feedback;
@@ -197,7 +198,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 103);
+    assert_eq!(tools.len(), 107);
     for old in [
         "interact",
         "dismiss_dialog",
@@ -237,6 +238,10 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_sell_quote",
         "get_slot_layout",
         "get_snapshot",
+        "get_object",
+        "get_group_health",
+        "get_combat_events",
+        "find_lowest_health_object",
         "get_nearby_objects",
         "wait_for",
         "get_message_dialogs",
@@ -473,7 +478,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         json!(["y"])
     );
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 107);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 114);
     for old in [
         "emoted",
         "pickup_failed",

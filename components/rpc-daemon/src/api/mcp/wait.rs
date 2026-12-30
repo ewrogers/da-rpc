@@ -1,6 +1,7 @@
 //! Read-only, bounded waits on a single connected client.
 
 mod bulletin;
+mod combat;
 mod dialog;
 mod exchange;
 mod ground;
@@ -34,7 +35,10 @@ use crate::{
     exchange::{ExchangeParty, ExchangeState},
     group::GroupMember,
     messages::Message,
-    registry::{ClientIdentity, RegistrySnapshot},
+    registry::{
+        ClientIdentity, RegistrySnapshot,
+        combat::{Combat, Event as CombatEvent, Health},
+    },
     state::{EquipmentSlot, prior_character},
     stream::{EventObservation, PublishedEvent, TilePosition, WalkingStopReason},
 };
@@ -91,6 +95,39 @@ struct ItemQuantity {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "condition", rename_all = "snake_case", deny_unknown_fields)]
 enum Condition {
+    /// Next damage meter, optionally for one target. Reports remaining health percent.
+    ObjectDamaged { object_id: Option<NonZeroU32> },
+    /// Next body animation. Filter by target and/or animation number.
+    ObjectAnimation {
+        object_id: Option<NonZeroU32>,
+        animation: Option<u8>,
+    },
+    /// Next visual effect. Filter by target, effect number and/or source ID.
+    ObjectEffect {
+        object_id: Option<NonZeroU32>,
+        effect: Option<u16>,
+        source_id: Option<NonZeroU32>,
+    },
+    /// Last observed health percentage strictly above threshold.
+    ObjectHealthAbove {
+        object_id: NonZeroU32,
+        #[schemars(range(max = 100))]
+        threshold: u8,
+    },
+    /// Last observed health percentage strictly below threshold.
+    ObjectHealthBelow {
+        object_id: NonZeroU32,
+        #[schemars(range(max = 100))]
+        threshold: u8,
+    },
+    /// Last observed health percentage is 100.
+    ObjectHealthFull { object_id: NonZeroU32 },
+    /// Other visible group member below the supplied percentage. Optional exact name.
+    GroupMemberHealthBelow {
+        name: Option<String>,
+        #[schemars(range(max = 100))]
+        threshold: u8,
+    },
     /// Stopped at this zero-based tile on the starting map.
     Arrived {
         #[schemars(range(min = 0))]
@@ -435,6 +472,22 @@ impl GoldChange {
 #[derive(Serialize)]
 #[serde(tag = "condition", rename_all = "snake_case")]
 enum Outcome {
+    ObjectDamaged(CombatEvent),
+    ObjectAnimation(CombatEvent),
+    ObjectEffect(CombatEvent),
+    ObjectHealthAbove {
+        object_id: u32,
+        health: Health,
+    },
+    ObjectHealthBelow {
+        object_id: u32,
+        health: Health,
+    },
+    ObjectHealthFull {
+        object_id: u32,
+        health: Health,
+    },
+    GroupMemberHealthBelow(super::combat::Member),
     Arrived {
         map_id: u32,
         x: i32,
@@ -797,6 +850,13 @@ impl Condition {
             ));
         }
         match *self {
+            Self::ObjectHealthBelow { threshold, .. }
+            | Self::ObjectHealthAbove { threshold, .. }
+            | Self::GroupMemberHealthBelow { threshold, .. }
+                if threshold > 100 =>
+            {
+                Err(invalid("Health percentage must be between 0 and 100"))
+            }
             Self::TravelLegCompleted { leg: Some(n), .. } if n.get() > 33 => {
                 Err(invalid("leg must be between 1 and 33"))
             }
@@ -849,7 +909,11 @@ impl Condition {
             {
                 Err(invalid("A starting map is required"))
             }
-            Self::GroupInvitationReceived {
+            Self::GroupMemberHealthBelow {
+                name: Some(ref name),
+                ..
+            }
+            | Self::GroupInvitationReceived {
                 inviter: Some(ref name),
             }
             | Self::GroupMemberJoined {
@@ -1326,6 +1390,13 @@ impl Condition {
             | Self::RouteRecordingInterrupted { .. }
             | Self::RouteSaved { .. }
             | Self::RouteDeleted { .. }
+            | Self::ObjectDamaged { .. }
+            | Self::ObjectAnimation { .. }
+            | Self::ObjectEffect { .. }
+            | Self::ObjectHealthAbove { .. }
+            | Self::ObjectHealthBelow { .. }
+            | Self::ObjectHealthFull { .. }
+            | Self::GroupMemberHealthBelow { .. }
             | Self::PatrolStarted { .. }
             | Self::PatrolWaypointReached { .. }
             | Self::PatrolLapCompleted { .. }
@@ -1494,6 +1565,9 @@ async fn match_event(
                 _ => continue,
             };
         let observation = EventObservation::new(identity.pid, identity, &event);
+        if let Some(outcome) = combat::event(condition, &event, observed_at.timestamp_millis()) {
+            return Ok((observation, outcome));
+        }
         let outcome = match (condition, event.update) {
             (Condition::PickupCarryLimitReached(filter), StateUpdate::Message(_)) => {
                 let Some(outcome) = pickup_feedback.and_then(|feedback| filter.check(*feedback))
@@ -1641,6 +1715,7 @@ async fn observe(
     condition: &Condition,
     mut previous: Option<Arc<ClientSnapshot>>,
     initial_merchant: Option<&MerchantContext>,
+    initial_combat: &Combat,
 ) -> Result<(EventObservation, Outcome), ApiError> {
     let pid = identity.pid;
     let resolved;
@@ -1658,6 +1733,12 @@ async fn observe(
     let starting_map = previous.as_deref().and_then(map_id);
     if let Some(initial) = previous.as_deref() {
         condition.validate(pid, initial)?;
+        if let Some(outcome) = combat::health(condition, initial, initial_combat) {
+            return Ok((
+                EventObservation::from_snapshot(pid, identity, initial),
+                outcome,
+            ));
+        }
         if matches!(
             condition,
             Condition::TileWalkable(_)
@@ -1697,7 +1778,14 @@ async fn observe(
         }
         if matches!(
             condition,
-            Condition::Arrived { .. }
+            Condition::ObjectDamaged { .. }
+                | Condition::ObjectAnimation { .. }
+                | Condition::ObjectEffect { .. }
+                | Condition::ObjectHealthAbove { .. }
+                | Condition::ObjectHealthBelow { .. }
+                | Condition::ObjectHealthFull { .. }
+                | Condition::GroupMemberHealthBelow { .. }
+                | Condition::Arrived { .. }
                 | Condition::TileOccupied(_)
                 | Condition::TileUnoccupied(_)
                 | Condition::ObjectMoved { .. }
@@ -1714,6 +1802,12 @@ async fn observe(
                 "map_changed",
                 "The client left the destination map",
                 Some(pid),
+            ));
+        }
+        if let Some(outcome) = combat::health(condition, current, &client.combat) {
+            return Ok((
+                EventObservation::from_snapshot(pid, identity, current),
+                outcome,
             ));
         }
         if let Some(outcome) = condition.check(
@@ -1758,7 +1852,10 @@ pub(super) async fn run(
     let state = &server.state;
     let events = matches!(
         args.condition,
-        Condition::WalkingStarted { .. }
+        Condition::ObjectDamaged { .. }
+            | Condition::ObjectAnimation { .. }
+            | Condition::ObjectEffect { .. }
+            | Condition::WalkingStarted { .. }
             | Condition::WalkingRouteChanged { .. }
             | Condition::WalkingStopped { .. }
             | Condition::WalkingObstructed { .. }
@@ -1800,6 +1897,7 @@ pub(super) async fn run(
         Some(Arc::clone(snapshot::current(client)?))
     };
     let merchant = client.merchant.clone();
+    let combat = client.combat.clone();
     drop(registry);
     // Replacement snapshots can share an event sequence. Exclude the already
     // observed page even if its publication arrives just after subscription.
@@ -1852,7 +1950,7 @@ pub(super) async fn run(
         () = context.ct.cancelled() => return Err(interrupted("Request cancelled")),
         () = tokio::time::sleep_until(deadline) => return Err(ApiError::new(
             StatusCode::GATEWAY_TIMEOUT, "wait_timeout", "Condition was not observed before the deadline", Some(pid))),
-        result = observe(server, changes, identity, &args.condition, initial, merchant.as_ref()) => result?,
+        result = observe(server, changes, identity, &args.condition, initial, merchant.as_ref(),&combat) => result?,
         result = event => result?,
         result = online::run(server, identity, &args.condition) => result?,
         result = travel::run(server, identity, &args.condition) => result?,

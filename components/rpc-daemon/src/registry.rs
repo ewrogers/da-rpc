@@ -1,4 +1,6 @@
+pub(crate) mod combat;
 use crate::{dialog::merchant::MerchantContext, state::prior_character};
+use combat::Combat;
 use darpc_model::{ClientSnapshot as GameSnapshot, StateEvent, WorldObject};
 use darpc_protocol::{Architecture, Hello};
 use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
@@ -105,6 +107,7 @@ enum TargetStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ClientRecord {
+    combat: Arc<Combat>,
     hello: Hello,
     selected_version: u16,
     snapshot: Option<Arc<GameSnapshot>>,
@@ -164,6 +167,7 @@ pub(crate) enum ClientSnapshotStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ClientSnapshot {
+    pub(crate) combat: Arc<Combat>,
     pub(crate) pid: u32,
     pub(crate) status: ClientSnapshotStatus,
     pub(crate) identity: Option<ClientIdentity>,
@@ -229,6 +233,10 @@ impl Registry {
                 {
                     record.merchant = None;
                 }
+                let baseline = previous
+                    .as_deref()
+                    .filter(|_| record.snapshot_reason.is_none());
+                Combat::refresh(&mut record.combat, baseline, &snapshot);
                 let current = Arc::from(snapshot);
                 record.snapshot = Some(Arc::clone(&current));
                 record.snapshot_reason = None;
@@ -282,6 +290,7 @@ impl Registry {
                     };
                 }
                 let mut next = current.as_ref().clone();
+                let mut combat = record.combat.clone();
                 let mut merchant = record.merchant.clone();
                 let mut committed = Vec::with_capacity(events.len());
                 for state_event in &events {
@@ -298,8 +307,10 @@ impl Registry {
                             reason,
                         };
                     }
+                    Combat::observe(&mut combat, &next, state_event, &replaced_players);
                     committed.push(replaced_players);
                 }
+                record.combat = combat;
                 record.merchant = merchant.filter(|context| {
                     next.dialog.is_some()
                         && prior_character(Some(current), &next).is_some()
@@ -352,6 +363,7 @@ impl Registry {
                         hello: *hello,
                         selected_version: *selected_version,
                         snapshot: None,
+                        combat: Arc::default(),
                         merchant: None,
                         snapshot_reason: None,
                     },
@@ -433,6 +445,7 @@ impl Registry {
                     identity,
                     hello: record.map(|record| record.hello),
                     selected_version: record.map(|record| record.selected_version),
+                    combat: record.map(|r| r.combat.clone()).unwrap_or_default(),
                     game_snapshot: record.and_then(|record| record.snapshot.clone()),
                     merchant: record.and_then(|record| record.merchant.clone()),
                     snapshot_reason: record.and_then(|record| record.snapshot_reason.clone()),

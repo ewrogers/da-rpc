@@ -199,7 +199,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 119);
+    assert_eq!(tools.len(), 123);
     for old in [
         "interact",
         "dismiss_dialog",
@@ -240,6 +240,9 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_slot_layout",
         "get_snapshot",
         "get_object",
+        "find_ground_items",
+        "get_inventory_capacity",
+        "check_pickup",
         "get_facing_object",
         "check_attack_position",
         "get_progression",
@@ -269,6 +272,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "record_route",
         "save_route",
         "delete_route",
+        "collect_ground_item",
         "assail",
         "move_to_attack_position",
         "start_session",
@@ -491,7 +495,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         json!(["y"])
     );
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 136);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 144);
     for old in [
         "emoted",
         "pickup_failed",
@@ -524,6 +528,14 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(condition(name)["properties"]["follow_id"]["minimum"], 1);
     }
     for name in [
+        "pickup_submitted",
+        "inventory_space_available",
+        "inventory_full",
+        "weight_above",
+        "weight_below",
+        "weight_full",
+        "ground_item_in_range",
+        "ground_item_out_of_range",
         "facing_direction",
         "facing_object",
         "target_adjacent",

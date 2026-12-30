@@ -1,4 +1,5 @@
 mod follow;
+mod loot;
 mod melee;
 mod routes;
 mod saved_routes;

@@ -282,8 +282,18 @@ pub(crate) async fn pick_up(
     identifier: &str,
     position: Destination,
 ) -> Result<CommandStatus, ApiError> {
-    let (pid, identity, snapshot) = action_client(state, identifier)?;
-    validate_destination(pid, &snapshot, position)?;
+    let (_, identity, snapshot) = action_client(state, identifier)?;
+    pick_up_for(state, identity, &snapshot, position).await
+}
+
+pub(crate) async fn pick_up_for(
+    state: &ApiState,
+    identity: ClientIdentity,
+    snapshot: &GameSnapshot,
+    position: Destination,
+) -> Result<CommandStatus, ApiError> {
+    let pid = identity.pid;
+    validate_destination(pid, snapshot, position)?;
     execute_action(
         state,
         pid,

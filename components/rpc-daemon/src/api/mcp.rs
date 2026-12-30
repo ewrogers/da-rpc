@@ -8,6 +8,7 @@ mod combat;
 mod compat;
 mod feedback;
 mod inventory;
+mod loot;
 mod melee;
 mod merchant;
 mod navigation;
@@ -528,6 +529,39 @@ impl Server {
     #[tool(annotations(read_only_hint = false))]
     async fn unequip(&self, Parameters(arg): Parameters<Unequip>) -> ToolResult {
         command(interaction::remove_equipment(&self.state, &arg.client, arg.slot).await)
+    }
+
+    /// Find visible ground items by visual fields, tile and cardinal distance, nearest first.
+    #[tool(annotations(read_only_hint = true))]
+    fn find_ground_items(&self, Parameters(q): Parameters<loot::Find>) -> ToolResult {
+        result(loot::find(&self.state, q))
+    }
+
+    /// Read available inventory slots and carried weight, excluding the special gold slot.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_inventory_capacity(&self, Parameters(q): Parameters<Client>) -> ToolResult {
+        result(loot::capacity(&self.state, &q.client))
+    }
+
+    /// Check ground object visibility, distance, overlapping drops and inventory capacity.
+    #[tool(annotations(read_only_hint = true))]
+    fn check_pickup(&self, Parameters(q): Parameters<loot::Check>) -> ToolResult {
+        result(loot::check(&self.state, q))
+    }
+
+    /// Approach and attempt one guarded tile pickup. Check the returned evidence before retrying.
+    #[tool(annotations(read_only_hint = false, idempotent_hint = false))]
+    async fn collect_ground_item(
+        &self,
+        Parameters(q): Parameters<travel::loot::Collect>,
+    ) -> ToolResult {
+        match travel::loot::collect(self, q).await {
+            Ok(report) => {
+                let failed = report.command.is_error();
+                output(report, failed)
+            }
+            Err(error) => command(Err(error)),
+        }
     }
 
     /// Request pickup at a ground item's current tile. The tile can contain more than one item.

@@ -56,6 +56,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | `get_inventory`, `get_equipment` | [Inventory](inventory.md) or [equipment](equipment.md) |
 | [`get_slot_layout`](#organize-slots) | Occupied and empty inventory, skill or spell slots |
 | [`swap_items`, `swap_skills`, `swap_spells`](#organize-slots) | Swap two entries in a panel or move one to an empty slot |
+| [`find_ground_items`, `get_inventory_capacity`](#collect-ground-items) | Find visible drops and read slot and weight usage |
+| [`check_pickup`, `collect_ground_item`](#collect-ground-items) | Inspect a drop or approach it and attempt one pickup |
 | [`use_item`, `unequip`, `pickup_item`](#use-and-pick-up-items) | Use or equip an inventory item, remove gear, or pick up an item at a tile |
 | [`open_merchant_service`](#open-a-merchant-service) | Choose a service by name on the open NPC menu |
 | [`get_shop_items`, `get_bank_items`](#browse-a-shop-or-bank) | Filter and page through the open Buy or Withdraw Item list |
@@ -1380,6 +1382,58 @@ training progress and durability wear are ignored. The daemon compares
 committed observations after applying each batch. An unavailable panel
 cannot confirm an empty slot or establish a change.
 
+## Collect ground items
+
+| Tool | Example arguments |
+| --- | --- |
+| `find_ground_items` | `{"client":"42","sprite":300,"dye_color":5,"max_distance":6,"limit":5}` |
+| `get_inventory_capacity` | `{"client":"42"}` |
+| `check_pickup` | `{"client":"42","object_id":812}` |
+| `collect_ground_item` | `{"client":"42","object_id":812}` |
+
+`find_ground_items` sorts by cardinal tile distance, then object ID.
+Optional filters are `object_id`, `sprite`, `dye_color`, paired `x` and `y`,
+and inclusive `max_distance`. The default limit is 20, up to 100.
+Ground objects have no observed item name. Each result includes
+`items_on_tile`, counting all drops there even if the filters hide some.
+
+`get_inventory_capacity` reports available and used slots, slot and weight
+usage percentages, carried weight, maximum weight and remaining weight.
+Only slots 1 through 59 are usable. Unavailable inventory produces null
+slot counts for used and available space. A zero maximum weight gives
+a null weight percentage.
+
+`check_pickup` includes capacity, visibility, distance and the number
+of drops on the tile. The default `ready` check requires a visible drop
+on your tile or one cardinal step away, no other drop on that tile and
+an empty slot. The native pickup command needs an empty destination slot
+even for an existing stack. Ground objects supply no item weight. Only
+the server can determine whether the item fits the remaining weight
+and carry limits.
+
+`collect_ground_item` uses that same range. From farther away, it uses
+local terrain to approach a neighboring tile on the current map, avoiding
+saved exits. It checks the drop and capacity before each step and again
+before submitting one tile pickup. A changed or missing drop stops the
+attempt. Stacked drops are rejected by default. Only set `allow_stacked`
+to true if any drop on that tile is acceptable. The server chooses the
+item and the tile may change after the final check. The approach times
+out after 30 seconds. Use `stop_walking` to cancel before pickup.
+
+The response includes the pickup command and up to two seconds of
+follow-up observation. Check `outcome` before considering another request.
+
+- `gain_observed` means the target left view and carried gold or total
+  carried item quantity increased. Other activity can cause these changes.
+- `unconfirmed` means the observations were insufficient. Check the command
+  ID, inventory and gold before retrying. Disappearance alone proves nothing
+  about who picked up the drop.
+- `command_failed` means the returned command status indicates failure.
+
+When available, `evidence` gives the signed gold and inventory quantity
+changes and whether the target disappeared. The inventory total excludes
+the gold slot. The tool never automatically retries.
+
 ## Use and pick up items
 
 Read `get_inventory` before using an item. Pass either its one-based `slot`
@@ -1920,6 +1974,10 @@ already have advanced.
 | `slot_changed` | Next [change to a slot](#verify-a-slot-change) in the given `panel`. Includes stack quantity changes. |
 | `slot_contains` | A specified `panel` and `slot` hold the exact `name`, ignoring ASCII case. Returns the occupant fields and can match immediately. |
 | `slot_empty` | A specified `panel` and `slot` are known to be empty. Can match immediately. |
+| `pickup_submitted` | Next outgoing tile pickup. Optionally supply both `x` and `y`. Returns coordinates and `destination_slot`. This confirms submission only. |
+| `inventory_space_available`, `inventory_full` | Match when at least `min_slots` slots are free (default 1, maximum 59), or none are free, respectively. Both require known inventory and return `available_slots`. |
+| `weight_above`, `weight_below`, `weight_full` | Compare carried weight strictly with `threshold` in game weight units. Full means at or above a positive maximum. Returns `weight` and `max_weight`. |
+| `ground_item_in_range`, `ground_item_out_of_range` | Require a visible ground `object_id` at or within `distance`, or strictly beyond it, respectively. Distance defaults to one cardinal step. Leaving view matches neither. |
 | `ground_item_appeared` | A [new ground item](#watch-a-ground-item) enters view. An explicit `object_id` can also match an item already visible. |
 | `ground_item_disappeared` | A matching ground item leaves a known view after the wait begins. Returns its last observed details. |
 | `pickup_carry_limit_reached` | Next correlated carry-limit rejection. Optionally filter by item `name` or the attempted tile. |

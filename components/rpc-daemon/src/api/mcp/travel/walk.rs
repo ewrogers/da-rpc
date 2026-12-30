@@ -22,11 +22,24 @@ const MAP_SETTLE: Duration = Duration::from_millis(750);
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub(super) enum LegKind {
-    Follow { object_id: u32, target: Position },
-    Approach { object_id: u32, target: Position },
+    Follow {
+        object_id: u32,
+        target: Position,
+    },
+    Approach {
+        object_id: u32,
+        target: Position,
+    },
+    Collect {
+        object_id: u32,
+        target: Position,
+        allow_stacked: bool,
+    },
     Patrol,
     Walk,
-    Gateway { expected: Option<Position> },
+    Gateway {
+        expected: Option<Position>,
+    },
     DelayedGateway,
 }
 
@@ -253,8 +266,16 @@ pub(super) async fn walk(
     | LegKind::Approach {
         object_id,
         target: expected,
+    }
+    | LegKind::Collect {
+        object_id,
+        target: expected,
+        ..
     } = kind
     {
+        if let LegKind::Collect { allow_stacked, .. } = kind {
+            super::loot::guard(pid, initial, &fresh, object_id, allow_stacked)?;
+        }
         if matches!(kind, LegKind::Approach { .. })
             && !crate::api::mcp::melee::unchanged(initial, &fresh, object_id)
         {
@@ -657,4 +678,40 @@ impl Leg {
         }
         Ok(None)
     }
+}
+
+pub(super) async fn approach(
+    server: &Server,
+    identity: ClientIdentity,
+    initial: &Arc<ClientSnapshot>,
+    goal: Position,
+    kind: LegKind,
+) -> Result<Position, ApiError> {
+    let pid = identity.pid;
+    let mut here = position(pid, initial)?;
+    if !here.adjacent(goal) && !(here == goal && matches!(kind, LegKind::Collect { .. })) {
+        let grid = super::terrain::Terrain::load(server, pid, initial).await?;
+        let game = initial.clone();
+        let plan = tokio::task::spawn_blocking(move || {
+            grid.search(
+                pid,
+                &game,
+                goal.tile(),
+                false,
+                super::terrain::GoalMode::Range { min: 1, max: 1 },
+            )
+        })
+        .await
+        .map_err(|_| wait::stream_error(pid))??;
+        for tile in plan.tiles.iter().skip(1) {
+            let next = Position {
+                map_id: here.map_id,
+                x: tile.x,
+                y: tile.y,
+            };
+            walk(server, identity, initial, here, next, kind).await?;
+            here = next;
+        }
+    }
+    Ok(here)
 }

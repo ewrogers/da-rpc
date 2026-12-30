@@ -106,6 +106,39 @@ struct ItemQuantity {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "condition", rename_all = "snake_case", deny_unknown_fields)]
 enum Condition {
+    /// Next outgoing tile pickup, optionally restricted to one tile. Supply both coordinates or neither.
+    #[schemars(extend("dependentRequired"={"x":["y"],"y":["x"]}))]
+    PickupSubmitted {
+        #[schemars(range(min = 0))]
+        x: Option<i32>,
+        #[schemars(range(min = 0))]
+        y: Option<i32>,
+    },
+    /// At least this many usable slots are empty. Defaults to one.
+    InventorySpaceAvailable {
+        #[schemars(range(max=darpc_protocol::MAX_ITEM_SLOT))]
+        min_slots: Option<NonZeroU8>,
+    },
+    /// No free inventory slots, excluding the special gold slot.
+    InventoryFull {},
+    /// Carried weight strictly exceeds the threshold in game weight units.
+    WeightAbove { threshold: u32 },
+    /// Carried weight is strictly below the threshold in game weight units.
+    WeightBelow { threshold: u32 },
+    /// Weight has reached or exceeded a known positive maximum.
+    WeightFull {},
+    /// A visible ground item is within the inclusive cardinal range.
+    GroundItemInRange {
+        object_id: NonZeroU32,
+        #[serde(default = "navigation::adjacent")]
+        distance: u8,
+    },
+    /// A still visible ground item is farther away than the specified cardinal distance.
+    GroundItemOutOfRange {
+        object_id: NonZeroU32,
+        #[serde(default = "navigation::adjacent")]
+        distance: u8,
+    },
     /// The local player faces the specified cardinal direction.
     FacingDirection {
         direction: movement::ActionDirection,
@@ -537,6 +570,37 @@ impl GoldChange {
 #[derive(Serialize)]
 #[serde(tag = "condition", rename_all = "snake_case")]
 enum Outcome {
+    PickupSubmitted {
+        x: i32,
+        y: i32,
+        destination_slot: u8,
+    },
+    InventorySpaceAvailable {
+        available_slots: u8,
+    },
+    InventoryFull {
+        available_slots: u8,
+    },
+    WeightAbove {
+        weight: u32,
+        max_weight: u32,
+    },
+    WeightBelow {
+        weight: u32,
+        max_weight: u32,
+    },
+    WeightFull {
+        weight: u32,
+        max_weight: u32,
+    },
+    GroundItemInRange {
+        object_id: u32,
+        distance: u32,
+    },
+    GroundItemOutOfRange {
+        object_id: u32,
+        distance: u32,
+    },
     FacingDirection {
         direction: movement::ActionDirection,
     },
@@ -1023,7 +1087,13 @@ impl Condition {
             Self::Arrived { x, y } => {
                 movement::validate_destination(pid, initial, Destination { x, y })
             }
-            Self::GroundItemAppeared(_)
+            Self::InventorySpaceAvailable { min_slots: Some(n) }
+                if n.get() > darpc_protocol::MAX_ITEM_SLOT =>
+            {
+                Err(invalid("min_slots exceeds inventory capacity"))
+            }
+            Self::PickupSubmitted { .. }
+            | Self::GroundItemAppeared(_)
             | Self::GroundItemDisappeared(_)
             | Self::PickupCarryLimitReached(_) => ground::validate(pid, initial, self),
             Self::DialogReady(ref filter) if !filter.valid() => Err(invalid(
@@ -1041,6 +1111,8 @@ impl Condition {
             | Self::TargetInRange { .. }
             | Self::TargetOutOfRange { .. }
             | Self::TargetAvailable(_)
+            | Self::GroundItemInRange { .. }
+            | Self::GroundItemOutOfRange { .. }
             | Self::ObjectInRange { .. }
                 if map_id(initial).is_none() =>
             {
@@ -1437,6 +1509,54 @@ impl Condition {
                 })
             }
             Self::ExperienceGained { .. } | Self::AbilityPointsGained { .. } => None,
+            Self::InventorySpaceAvailable { min_slots } => {
+                let available_slots = super::loot::available(character?)?;
+                (available_slots >= min_slots.map_or(1, NonZeroU8::get))
+                    .then_some(Outcome::InventorySpaceAvailable { available_slots })
+            }
+            Self::InventoryFull {} => {
+                let available_slots = super::loot::available(character?)?;
+                (available_slots == 0).then_some(Outcome::InventoryFull { available_slots })
+            }
+            Self::WeightAbove { .. } | Self::WeightBelow { .. } | Self::WeightFull {} => {
+                let weight = character?.weight;
+                let max_weight = character?.max_weight;
+                match *self {
+                    Self::WeightAbove { threshold } if weight > threshold => {
+                        Some(Outcome::WeightAbove { weight, max_weight })
+                    }
+                    Self::WeightBelow { threshold } if weight < threshold => {
+                        Some(Outcome::WeightBelow { weight, max_weight })
+                    }
+                    Self::WeightFull {} if max_weight > 0 && weight >= max_weight => {
+                        Some(Outcome::WeightFull { weight, max_weight })
+                    }
+                    _ => None,
+                }
+            }
+            Self::GroundItemInRange {
+                object_id,
+                distance,
+            }
+            | Self::GroundItemOutOfRange {
+                object_id,
+                distance,
+            } => {
+                let object_id = object_id.get();
+                super::loot::ground(current, object_id)?;
+                let actual = navigation::object_distance(current, object_id)?;
+                if matches!(self, Self::GroundItemInRange { .. }) {
+                    (actual <= u32::from(distance)).then_some(Outcome::GroundItemInRange {
+                        object_id,
+                        distance: actual,
+                    })
+                } else {
+                    (actual > u32::from(distance)).then_some(Outcome::GroundItemOutOfRange {
+                        object_id,
+                        distance: actual,
+                    })
+                }
+            }
             Self::GoldAtLeast { threshold } => {
                 let gold = character?.gold;
                 (gold >= threshold).then_some(Outcome::GoldAtLeast { gold })
@@ -1667,6 +1787,7 @@ impl Condition {
             | Self::TravelCompleted { .. }
             | Self::TravelFailed { .. }
             | Self::MapExitRecorded { .. }
+            | Self::PickupSubmitted { .. }
             | Self::GroundItemAppeared(_)
             | Self::GroundItemDisappeared(_)
             | Self::PickupCarryLimitReached(_)
@@ -1826,6 +1947,19 @@ async fn match_event(
             return Ok((observation, outcome));
         }
         let outcome = match (condition, event.update) {
+            (
+                Condition::PickupSubmitted { x, y },
+                StateUpdate::Action(darpc_model::ActionUpdate::ItemPickedUp {
+                    position,
+                    destination_slot,
+                }),
+            ) if x.is_none_or(|n| n == position.x) && y.is_none_or(|n| n == position.y) => {
+                Outcome::PickupSubmitted {
+                    x: position.x,
+                    y: position.y,
+                    destination_slot,
+                }
+            }
             (Condition::PickupCarryLimitReached(filter), StateUpdate::Message(_)) => {
                 let Some(outcome) = pickup_feedback.and_then(|feedback| filter.check(*feedback))
                 else {
@@ -2067,7 +2201,10 @@ async fn observe(
                 | Condition::TargetInRange { .. }
                 | Condition::TargetOutOfRange { .. }
                 | Condition::TargetAvailable(_)
+                | Condition::GroundItemInRange { .. }
+                | Condition::GroundItemOutOfRange { .. }
                 | Condition::ObjectInRange { .. }
+                | Condition::PickupSubmitted { .. }
                 | Condition::GroundItemAppeared(_)
                 | Condition::GroundItemDisappeared(_)
                 | Condition::PickupCarryLimitReached(_)
@@ -2168,6 +2305,7 @@ pub(super) async fn run(
             | Condition::WalkingRouteChanged { .. }
             | Condition::WalkingStopped { .. }
             | Condition::WalkingObstructed { .. }
+            | Condition::PickupSubmitted { .. }
             | Condition::GroundItemAppeared(_)
             | Condition::GroundItemDisappeared(_)
             | Condition::PickupCarryLimitReached(_)

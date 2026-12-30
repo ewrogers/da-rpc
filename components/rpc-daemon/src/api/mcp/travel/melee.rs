@@ -1,7 +1,6 @@
 //! A bounded, single approach. Reuse the follow walker's exact-step checks.
 use super::{
-    ApiError, Position, Server, commands, conflict, follow, movement, position, snapshot, terrain,
-    wait, walk,
+    ApiError, Server, commands, conflict, follow, movement, position, snapshot, wait, walk,
 };
 use crate::api::mcp::melee::{Check, Target, require, unchanged};
 use crate::commands::SnapshotFreshness;
@@ -11,7 +10,7 @@ pub(in crate::api::mcp) async fn approach(server: &Server, q: Target) -> Result<
     let (identity, initial) = snapshot::resolve(&server.state, &q.client)?;
     let pid = identity.pid;
     let id = q.object_id.get();
-    let mut here = position(pid, &initial)?;
+    let here = position(pid, &initial)?;
     walk::check(pid, &initial, &initial, here)?;
     let goal = follow::target(pid, &initial, id)?;
     let moved = || {
@@ -33,34 +32,11 @@ pub(in crate::api::mcp) async fn approach(server: &Server, q: Target) -> Result<
     }
     let (_, mut permit) = server.travel.reserve(identity, None)?;
     let run = async {
-        if !here.adjacent(goal) {
-            let grid = terrain::Terrain::load(server, pid, &initial).await?;
-            let game = initial.clone();
-            let plan = tokio::task::spawn_blocking(move || {
-                grid.search(
-                    pid,
-                    &game,
-                    goal.tile(),
-                    false,
-                    terrain::GoalMode::Range { min: 1, max: 1 },
-                )
-            })
-            .await
-            .map_err(|_| wait::stream_error(pid))??;
-            for tile in plan.tiles.iter().skip(1) {
-                let next = Position {
-                    map_id: here.map_id,
-                    x: tile.x,
-                    y: tile.y,
-                };
-                let kind = walk::LegKind::Approach {
-                    object_id: id,
-                    target: goal,
-                };
-                walk::walk(server, identity, &initial, here, next, kind).await?;
-                here = next;
-            }
-        }
+        let kind = walk::LegKind::Approach {
+            object_id: id,
+            target: goal,
+        };
+        let here = walk::approach(server, identity, &initial, goal, kind).await?;
         let mut turned = None;
         loop {
             let fresh =

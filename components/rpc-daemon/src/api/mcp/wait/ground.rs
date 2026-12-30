@@ -5,25 +5,10 @@ use crate::stream::PickupFeedback;
 use axum::http::StatusCode;
 use darpc_model::ObjectUpdate;
 use rmcp::schemars;
-use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, num::NonZeroU32};
+use serde::Deserialize;
+use std::collections::HashSet;
 
-#[derive(Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(inline, extend("dependentRequired" = {"x":["y"],"y":["x"]}))]
-pub(super) struct Filter {
-    /// Optional zero-based tile. Supply x and y together.
-    #[schemars(range(min = 0))]
-    x: Option<i32>,
-    #[schemars(range(min = 0))]
-    y: Option<i32>,
-    /// Ground item ID from get_nearby_objects, distinct from inventory slot.
-    object_id: Option<NonZeroU32>,
-    /// Match the ground sprite, which need not be unique.
-    sprite: Option<u16>,
-    dye_color: Option<u8>,
-}
-
+pub(super) use super::super::loot::{Filter, Item};
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(inline, extend("dependentRequired" = {"x":["y"],"y":["x"]}))]
@@ -46,6 +31,7 @@ pub(super) fn validate(
     let invalid =
         |message| ApiError::new(StatusCode::BAD_REQUEST, "invalid_wait", message, Some(pid));
     let (x, y) = match condition {
+        Condition::PickupSubmitted { x, y } => (*x, *y),
         Condition::GroundItemAppeared(f) | Condition::GroundItemDisappeared(f) => (f.x, f.y),
         Condition::PickupCarryLimitReached(f) => {
             if f.name.as_ref().is_some_and(|s| s.trim().is_empty()) {
@@ -86,48 +72,8 @@ impl PickupFilter {
     }
 }
 
-#[derive(Serialize)]
-pub(super) struct Item {
-    object_id: u32,
-    sprite: u16,
-    dye_color: u8,
-    x: i32,
-    y: i32,
-    z_index: u16,
-}
-
 impl Filter {
-    fn select(&self, object: &WorldObject) -> Option<Item> {
-        let WorldObject::Item {
-            id,
-            sprite,
-            dye_color,
-            x,
-            y,
-            z_index,
-        } = *object
-        else {
-            return None;
-        };
-        if self.object_id.is_some_and(|wanted| wanted.get() != id)
-            || self.sprite.is_some_and(|wanted| wanted != sprite)
-            || self.dye_color.is_some_and(|wanted| wanted != dye_color)
-            || self.x.is_some_and(|wanted| wanted != x)
-            || self.y.is_some_and(|wanted| wanted != y)
-        {
-            return None;
-        }
-        Some(Item {
-            object_id: id,
-            sprite,
-            dye_color,
-            x,
-            y,
-            z_index,
-        })
-    }
-
-    pub(super) fn initial(&self, current: &ClientSnapshot) -> Option<Outcome> {
+    pub(in crate::api::mcp::wait) fn initial(&self, current: &ClientSnapshot) -> Option<Outcome> {
         self.object_id?;
         let item = current
             .objects

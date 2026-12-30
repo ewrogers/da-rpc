@@ -218,7 +218,7 @@ pub(crate) async fn stop_walk_for(
     .await
 }
 
-fn validate_route(
+pub(crate) fn validate_route(
     pid: u32,
     snapshot: &GameSnapshot,
     route: &RouteOptions,

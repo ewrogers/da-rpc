@@ -7,7 +7,7 @@ use axum::{
 };
 use std::{fs, io, path::Path as FilePath};
 
-const MAX_MAP_FILE_SIZE: u64 = 4 * 1024 * 1024;
+pub(super) const MAX_MAP_FILE_SIZE: u64 = 4 * 1024 * 1024;
 
 #[utoipa::path(
     get,
@@ -56,13 +56,13 @@ pub(super) async fn download(
         .map_err(|_| map_read_failed(map_id))
 }
 
-enum MapReadError {
+pub(super) enum MapReadError {
     NotFound,
     TooLarge,
     Io,
 }
 
-fn read(directory: &FilePath, map_id: u16) -> Result<Vec<u8>, MapReadError> {
+pub(super) fn read(directory: &FilePath, map_id: u16) -> Result<Vec<u8>, MapReadError> {
     let path = directory.join(format!("lod{map_id}.map"));
     let metadata = fs::metadata(&path).map_err(classify_io)?;
     if !metadata.is_file() {

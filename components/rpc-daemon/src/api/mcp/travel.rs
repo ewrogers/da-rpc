@@ -3,6 +3,7 @@
 mod graph;
 pub(super) mod progress;
 mod storage;
+pub(super) mod terrain;
 pub(super) mod tile;
 mod walk;
 pub(super) mod waypoint;

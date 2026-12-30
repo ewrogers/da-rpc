@@ -1,4 +1,5 @@
 mod routes;
+mod terrain;
 mod waypoints;
 
 use super::*;

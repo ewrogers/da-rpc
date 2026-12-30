@@ -197,7 +197,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 87);
+    assert_eq!(tools.len(), 91);
     for old in [
         "interact",
         "dismiss_dialog",
@@ -220,6 +220,10 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_map_exits",
         "get_reachable_maps",
         "get_tile_info",
+        "plan_walk",
+        "check_walk_route",
+        "get_map_area",
+        "find_nearest_walkable_tile",
         "get_waypoints",
         "get_travel_status",
         "get_eligible_inventory_items",
@@ -457,7 +461,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         json!(["y"])
     );
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 85);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 89);
     for old in [
         "emoted",
         "pickup_failed",
@@ -481,6 +485,17 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
             .find(|s| s["properties"]["condition"]["const"] == name)
             .unwrap()
     };
+    for schema in [
+        &find("check_walk_route")["inputSchema"],
+        condition("route_clear"),
+        condition("route_blocked"),
+    ] {
+        assert_eq!(schema["properties"]["tiles"]["maxItems"], 256, "{schema}");
+        assert_eq!(schema["properties"]["allow_exits"]["default"], false);
+    }
+    for name in ["tile_walkable", "tile_blocked"] {
+        assert_eq!(condition(name)["properties"]["x"]["minimum"], 0);
+    }
     for input in [
         &find("use_skill")["inputSchema"],
         &find("cast_spell")["inputSchema"],

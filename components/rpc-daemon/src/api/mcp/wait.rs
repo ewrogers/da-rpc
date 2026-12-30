@@ -15,6 +15,7 @@ mod travel;
 pub(super) use online::WhoSample;
 pub(super) use refresh::Refreshes;
 
+use super::travel::terrain::{self, Terrain};
 use super::{
     ApiError, Destination, ItemSelector, Panel, Server, feedback, inventory, movement, navigation,
     slots, snapshot,
@@ -104,6 +105,14 @@ enum Condition {
         #[serde(skip)]
         position: Option<super::travel::Position>,
     },
+    /// Known open static terrain, observed unoccupied, outside a saved exit.
+    TileWalkable(Destination),
+    /// A static wall, tracked solid object or saved exit.
+    TileBlocked(Destination),
+    /// All remaining steps of an explicit route are known open.
+    RouteClear(terrain::Route),
+    /// At least one remaining step of an explicit route is blocked.
+    RouteBlocked(terrain::Route),
     /// A tracked solid object other than yourself occupies this current-map tile.
     TileOccupied(Destination),
     /// No other solid object on an observed tile. Unknown occupancy never matches.
@@ -378,6 +387,22 @@ enum Outcome {
         x: i32,
         y: i32,
     },
+    TileWalkable {
+        map_id: u32,
+        tile: terrain::Cell,
+    },
+    TileBlocked {
+        map_id: u32,
+        tile: terrain::Cell,
+    },
+    RouteClear {
+        map_id: u32,
+        route: terrain::Report,
+    },
+    RouteBlocked {
+        map_id: u32,
+        route: terrain::Report,
+    },
     TileOccupied(super::travel::Position),
     TileUnoccupied(super::travel::Position),
     WalkingStarted {
@@ -647,6 +672,44 @@ fn first_missing(from: &[WorldObject], other: &[WorldObject]) -> Option<u32> {
 }
 
 impl Condition {
+    fn terrain_match(
+        &self,
+        pid: u32,
+        grid: &Terrain,
+        s: &ClientSnapshot,
+    ) -> Result<Option<Outcome>, ApiError> {
+        let Some(map_id) = map_id(s) else {
+            return Ok(None);
+        };
+        Ok(match self {
+            Self::TileWalkable(t) | Self::TileBlocked(t) => {
+                let tile = grid.cell(s, *t, false);
+                match (self, tile.walkable()) {
+                    (Self::TileWalkable(_), Some(true)) => {
+                        Some(Outcome::TileWalkable { map_id, tile })
+                    }
+                    (Self::TileBlocked(_), Some(false)) => {
+                        Some(Outcome::TileBlocked { map_id, tile })
+                    }
+                    _ => None,
+                }
+            }
+            Self::RouteClear(r) | Self::RouteBlocked(r) => {
+                let route = grid.remaining(pid, s, r)?;
+                match (self, route.clear) {
+                    (Self::RouteClear(_), Some(true)) => {
+                        Some(Outcome::RouteClear { map_id, route })
+                    }
+                    (Self::RouteBlocked(_), Some(false)) => {
+                        Some(Outcome::RouteBlocked { map_id, route })
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+    }
+
     fn validate(&self, pid: u32, initial: &ClientSnapshot) -> Result<(), ApiError> {
         let invalid =
             |message| ApiError::new(StatusCode::BAD_REQUEST, "invalid_wait", message, Some(pid));
@@ -686,9 +749,11 @@ impl Condition {
                     "Supply a map_id or a nonblank name up to 255 bytes",
                 ))
             }
-            Self::TileOccupied(tile) | Self::TileUnoccupied(tile) => {
-                movement::validate_destination(pid, initial, tile)
-            }
+            Self::RouteClear(ref r) | Self::RouteBlocked(ref r) => r.validate(pid, initial),
+            Self::TileWalkable(tile)
+            | Self::TileBlocked(tile)
+            | Self::TileOccupied(tile)
+            | Self::TileUnoccupied(tile) => movement::validate_destination(pid, initial, tile),
             Self::Arrived { x, y } => {
                 movement::validate_destination(pid, initial, Destination { x, y })
             }
@@ -783,7 +848,20 @@ impl Condition {
         previous: Option<&ClientSnapshot>,
         current: &ClientSnapshot,
         merchant: Option<&MerchantContext>,
+        terrain: Option<&Terrain>,
     ) -> Result<Option<Outcome>, ApiError> {
+        if let Some(grid) = terrain {
+            grid.ensure_map(pid, current)?;
+            if previous.is_some_and(|old| old.world_generation != current.world_generation) {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "map_changed",
+                    "The client left the starting map",
+                    Some(pid),
+                ));
+            }
+            return self.terrain_match(pid, grid, current);
+        }
         if current.lifecycle != ClientLifecycle::InGame {
             return Ok(None);
         }
@@ -1124,7 +1202,11 @@ impl Condition {
                 )
             }
             Self::InGame {} => Some(Outcome::InGame),
-            Self::WalkingStarted { .. }
+            Self::TileWalkable(_)
+            | Self::TileBlocked(_)
+            | Self::RouteClear(_)
+            | Self::RouteBlocked(_)
+            | Self::WalkingStarted { .. }
             | Self::WalkingRouteChanged { .. }
             | Self::WalkingStopped { .. }
             | Self::WalkingObstructed { .. }
@@ -1445,12 +1527,27 @@ async fn observe(
     } else {
         condition
     };
+    let mut terrain = None;
     let starting_map = previous.as_deref().and_then(map_id);
     if let Some(initial) = previous.as_deref() {
         condition.validate(pid, initial)?;
-        if let Some(outcome) =
-            condition.check(pid, starting_map, None, initial, initial_merchant)?
-        {
+        if matches!(
+            condition,
+            Condition::TileWalkable(_)
+                | Condition::TileBlocked(_)
+                | Condition::RouteClear(_)
+                | Condition::RouteBlocked(_)
+        ) {
+            terrain = Some(Terrain::load(server, pid, initial).await?);
+        }
+        if let Some(outcome) = condition.check(
+            pid,
+            starting_map,
+            None,
+            initial,
+            initial_merchant,
+            terrain.as_ref(),
+        )? {
             return Ok((
                 EventObservation::from_snapshot(pid, identity, initial),
                 outcome,
@@ -1496,6 +1593,7 @@ async fn observe(
             previous.as_deref(),
             current,
             client.merchant.as_ref(),
+            terrain.as_ref(),
         )? {
             return Ok((
                 EventObservation::from_snapshot(pid, identity, current),

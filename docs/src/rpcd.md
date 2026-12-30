@@ -49,7 +49,7 @@ darpcd.exe --print-openapi
 | `--managed` | Treat standard input as a parent-owned lifetime pipe and shut down normally when it reaches end-of-file. |
 | `--loader-path <path>` | Use this `loader.exe` for managed load, unload, launch, and automatic loading. The default is `loader.exe` beside the daemon. |
 | `--dll-path <path>` | Use this `darpc.dll` for managed load, launch, and automatic loading. The default is `darpc.dll` beside the daemon. |
-| `--maps-path <path>` | Override the automatically discovered local client `Maps` directory used by `GET /maps/{map_id}/download`. The path must name an existing directory. |
+| `--maps-path <path>` | Override the automatically discovered local client `Maps` directory used by `GET /maps/{map_id}/download` and [MCP walk previews](mcp.md#preview-a-walk). Walk previews look for `ia.dat` in its parent directory. The path must name an existing directory. |
 | `--print-openapi` | Print the OpenAPI 3.1 document as JSON and exit. This standalone flag cannot be combined with server flags. |
 
 Paths containing spaces must be quoted. Repeating a single-value flag or using

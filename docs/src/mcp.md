@@ -85,6 +85,9 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`invite_to_group`, `respond_to_group_invite`, `leave_group`](#manage-a-group) | Invite one player, answer a pending invitation or leave a group |
 | [`get_exchange`](#trade-with-a-player) | Read the partner, both offers and acceptance flags |
 | [`start_exchange`, `add_to_exchange`, `respond_to_exchange`](#trade-with-a-player) | Offer an item or gold to another player, accept a reviewed exchange or cancel |
+| [`get_map_area`](#preview-a-walk) | Read static collision, occupancy and saved exits for a rectangle on the current map |
+| [`plan_walk`, `find_nearest_walkable_tile`](#preview-a-walk) | Preview a route to a tile or its closest reachable alternative |
+| [`check_walk_route`](#preview-a-walk) | Check an exact walk for blockers and unknown steps without moving |
 | [`get_tile_info`](#check-a-tile) | Observed objects, occupancy, waypoints and confirmed gateways on one tile |
 | [`look_at_tile`](#inspect-a-tile) | Server description of the tile ahead or at specific coordinates |
 | [`get_nearby_objects`](#read-nearby-objects) | Visible players, monsters, mundanes and items, with optional filters and profile detail |
@@ -429,7 +432,7 @@ The client provides an object list without precise view boundaries. The
 daemon reports an empty tile only for your position or one cardinal step
 away with an available object list. Farther away it requires a tracked
 object on the tile to determine occupancy. An unobserved tile has
-`objects: null`. A wall can be unoccupied. Only the walker checks terrain.
+`objects: null`. A wall can be unoccupied. Use [a walk preview](#preview-a-walk) to check static terrain.
 
 ## Move and face an object
 
@@ -467,6 +470,71 @@ Confirm the walk has finished before turning, since a turn can interrupt it.
 `face_object` uses the axis with greater separation. Ties favor east or west.
 A target on your own tile gives `same_tile`. Both actions require known
 positions for the character and object in the same observation.
+
+## Preview a walk
+
+These four read-only tools use zero-based tiles on the current map. None
+starts or interrupts movement. Each reply includes `observation` and `map_id`.
+
+Call `get_map_area` with the top left tile and a rectangle that fits within
+the map. Each side can span 1 to 16 tiles. Results are ordered by row, then
+column.
+
+```json
+{"client":"42","x":10,"y":21,"width":3,"height":3}
+```
+
+Each tile reports `x`, `y`, `static_blocked`, [`occupied`](#check-a-tile),
+`exit` and `walkable`. A static wall, tracked solid occupant or saved exit
+makes a tile blocked. An open tile with known vacant occupancy is walkable.
+Otherwise `walkable` is null. The exit flag covers confirmed departure tiles,
+including delayed doorways. Unsaved crossings remain unknown to the planner.
+
+For static collision the daemon reads `lod<map_id>.map` in the configured
+[Maps directory](rpcd.md) and the `SOTP.DAT` entry in `ia.dat` beside that
+directory. It checks the two static layers of each six-byte cell. Missing
+data, unsupported directional masks and out-of-range IDs yield unknown
+terrain. Live changes such as doors opening can disagree with the files.
+Only the client checks actual collision when a walk is submitted.
+
+Call `plan_walk` for an exact destination, or `find_nearest_walkable_tile`
+with the same arguments to permit a nearby destination.
+
+```json
+{"client":"42","x":12,"y":23}
+```
+
+Both search up to 255 cardinal steps. They exclude unknown static terrain,
+walls, observed solid actors and saved exits. Set `allow_exits` to true
+to permit saved exits only if you intend to risk a map change. The nearest
+search minimizes cardinal distance to the requested tile, then walking
+steps. It may choose the current position. The result includes `destination`,
+`distance_to_target`, `steps`, ordered `tiles` starting at your position,
+and a route check. Both planners require the map files and an object list.
+
+A preview can cross tiles outside observed occupancy. Review its `unknown`
+list before using [`walk_route`](#walk-an-exact-route). For longer walks,
+submit short segments and check again as the next tiles come into view.
+
+Call `check_walk_route` with the same `map_id` and `tiles` you would give
+`walk_route`. It validates the route shape and current origin, then checks
+each step after the origin. Supply the same optional `allow_exits` policy
+you used when planning. This option applies to previews and route waits.
+It does not change the behavior of `walk_route`.
+
+```json
+{"client":"42","map_id":3001,"tiles":[{"x":11,"y":22},{"x":12,"y":22}]}
+```
+
+| `clear` | Meaning |
+| --- | --- |
+| `true` | All steps are known open, or no steps remain. |
+| `false` | At least one known blocker. `first_blocked` describes the first one in walking order. |
+| `null` | No known blocker, but some steps have unknown terrain or occupancy. |
+
+The `unknown` array lists every uncertain step even when a different step
+is blocked. If you move while reviewing a preview, plan again from the
+new position.
 
 ## Walk an exact route
 
@@ -1389,6 +1457,13 @@ For example, this request allows ten seconds to reach tile (42, 87).
 {"client":"42","condition":"arrived","x":42,"y":87,"timeout_ms":10000}
 ```
 
+The four terrain waits can match immediately. They read static terrain and
+saved exits once at the start, then follow position and object updates.
+Unknown results satisfy neither side. Changing maps fails the wait with
+`map_changed`. Start route waits at the supplied origin. They ignore steps
+already taken and fail with `route_changed` if you leave the supplied path.
+Use `arrived` to confirm the destination.
+
 A successful reply includes `condition`, `elapsed_ms` and the matching
 `observation` with `pid`, `instance_id`, `revision`, `event_sequence` and
 `tick_ms`. The observation identifies the match. A later snapshot may
@@ -1397,6 +1472,8 @@ already have advanced.
 | Condition | Arguments and match |
 | --- | --- |
 | `arrived` | Required zero-based `x` and `y` must be in bounds. Matches when the character is on that tile and no longer walking. Returns the coordinates and `map_id`. Leaving the starting map fails with `map_changed`. |
+| `tile_walkable`, `tile_blocked` | Match a known [walkability](#preview-a-walk) value at `x`, `y`. Saved exits count as blocked. Returns `map_id` and `tile`. |
+| `route_clear`, `route_blocked` | Supply `map_id`, `tiles` and optional `allow_exits` as for `check_walk_route`. Returns `map_id` and the remaining `route` check. |
 | `tile_occupied` | A solid object other than your character occupies the current-map tile at `x`, `y`. Can match immediately. Returns `map_id`, `x` and `y`. A map change fails the wait. |
 | `tile_unoccupied` | The same tile has [known occupancy](#check-a-tile) and no other solid object. Same arguments, map restriction and result as `tile_occupied`. Can match immediately. |
 | `walking_started` | Next walk start, optionally filtered by `command_id`. Returns `source`, `current` and the optional `destination`. |

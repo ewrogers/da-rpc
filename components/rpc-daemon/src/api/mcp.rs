@@ -54,6 +54,7 @@ use tokio::sync::Semaphore;
 use travel::{
     DeleteMapExit, MapQuery, RecordMapExit, TravelTarget, WalkRoute,
     progress::{self, GetTravelStatus},
+    terrain,
     waypoint::{self, GetWaypoints, NamedWaypoint},
 };
 use wait::WaitFor;
@@ -1094,6 +1095,33 @@ impl Server {
     ))]
     async fn delete_map_exit(&self, Parameters(arg): Parameters<DeleteMapExit>) -> ToolResult {
         result(travel::delete_exit(self, arg).await)
+    }
+
+    /// Inspect up to 16 by 16 current-map tiles. Static terrain comes from disk and can differ from live doors. Null means unknown.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_map_area(&self, Parameters(arg): Parameters<terrain::Area>) -> ToolResult {
+        result(terrain::area(self, arg).await)
+    }
+
+    /// Preview a shortest cardinal walk without moving. Avoids saved exits by default. Review unknown occupancy before walking.
+    #[tool(annotations(read_only_hint = true))]
+    async fn plan_walk(&self, Parameters(arg): Parameters<terrain::Goal>) -> ToolResult {
+        result(terrain::plan(self, arg, false).await)
+    }
+
+    /// Find the closest reachable candidate to x,y by cardinal distance, then fewest steps. Unobserved occupancy is flagged.
+    #[tool(annotations(read_only_hint = true))]
+    async fn find_nearest_walkable_tile(
+        &self,
+        Parameters(arg): Parameters<terrain::Goal>,
+    ) -> ToolResult {
+        result(terrain::plan(self, arg, true).await)
+    }
+
+    /// Check an exact route without moving. Returns the first known blocker and all unknown steps. Only the client can verify live collision.
+    #[tool(annotations(read_only_hint = true))]
+    async fn check_walk_route(&self, Parameters(arg): Parameters<terrain::Check>) -> ToolResult {
+        result(terrain::check(self, arg).await)
     }
 
     /// Read observed objects, occupancy, waypoints and gateway roles on one current-map tile.

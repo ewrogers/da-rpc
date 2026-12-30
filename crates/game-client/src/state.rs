@@ -325,15 +325,32 @@ impl<'a, M: MemoryReader> StateWalker<'a, M> {
             return Ok(None);
         }
 
-        let x = self.read_i32(add(object, 0x44)?)?;
-        let y = self.read_i32(add(object, 0x40)?)?;
+        let kind = self.read_u32(add(object, 0x2C)?)?;
+        let mut x = self.read_i32(add(object, 0x44)?)?;
+        let mut y = self.read_i32(add(object, 0x40)?)?;
+        // A remote move packet already put the actor on its destination.
+        // The visual coordinates commit only when the animation finishes.
+        // Keep local prediction separate from server-confirmed self movement.
+        if matches!(kind, 1 | 2)
+            && self.read_u8(add(object, 0x98)?)? == 0
+            && self.read_u8(add(object, 0x105)?)? == 1
+        {
+            let next_x = self.read_i32(add(object, 0x10C)?)?;
+            let next_y = self.read_i32(add(object, 0x108)?)?;
+            if (0..=65535).contains(&next_x)
+                && (0..=65535).contains(&next_y)
+                && x.abs_diff(next_x).saturating_add(y.abs_diff(next_y)) == 1
+            {
+                (x, y) = (next_x, next_y);
+            }
+        }
         if center.is_some_and(|(center_x, center_y)| {
             x.abs_diff(center_x).saturating_add(y.abs_diff(center_y)) > 18
         }) {
             return Ok(None);
         }
 
-        let captured = match self.read_u32(add(object, 0x2C)?)? {
+        let captured = match kind {
             1 => {
                 let direction = self.read_u8(add(object, 0x192)?)?;
                 if direction > 3 {

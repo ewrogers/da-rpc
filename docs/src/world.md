@@ -56,6 +56,12 @@ internal item classification flag removed.
 Players and mundanes are always solid, and items are never solid. Monsters use
 the draw packet's creature type: type 0 is solid and type 1 is passable.
 
+During a remote player or creature's walking animation, a snapshot uses
+the staged destination when it is one cardinal step from the committed
+tile. This keeps a mid-step read from overwriting a movement update with
+the previous tile. Idle actors, ground items and the local character keep
+their existing position sources.
+
 Ground-item `z_index` is local to one tile. Zero is the bottom item, and higher
 values are drawn above it.
 

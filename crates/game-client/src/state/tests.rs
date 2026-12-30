@@ -743,3 +743,37 @@ fn rejects_capture_from_the_wrong_thread() {
         })
     );
 }
+
+#[test]
+fn moving_remote_actor_snapshot_does_not_rewind_a_reported_step() {
+    for (kind, local, active, staged, expected) in [
+        (1, 0, 1, (12, 22), (12, 22)),
+        (2, 0, 1, (11, 21), (11, 21)),
+        (1, 1, 1, (12, 22), (11, 22)),
+        (1, 0, 0, (12, 22), (11, 22)),
+        (1, 0, 1, (12, 23), (11, 22)),
+        (1, 0, 1, (i32::MAX, i32::MIN), (11, 22)),
+    ] {
+        let mut memory = FakeMemory::gameplay();
+        memory.u32(OBJECT + 0x2C, kind);
+        memory.u8(OBJECT + 0x98, local);
+        memory.u8(OBJECT + 0x105, active);
+        memory.i32(OBJECT + 0x10C, staged.0);
+        memory.i32(OBJECT + 0x108, staged.1);
+        memory.u8(OBJECT + 0x1EC, 0);
+        let mut objects = RawObjects::empty();
+        StateWalker::new(&memory, BASE)
+            .capture_objects(THREAD_ID, Some((11, 22)), &mut objects)
+            .unwrap();
+        let Some(RawWorldObject::Player { x, y, .. } | RawWorldObject::Creature { x, y, .. }) =
+            objects.entries[0]
+        else {
+            panic!("expected living object")
+        };
+        assert_eq!(
+            (x, y),
+            expected,
+            "kind={kind} local={local} active={active}"
+        );
+    }
+}

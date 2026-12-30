@@ -7,6 +7,7 @@ mod exchange;
 mod ground;
 mod group;
 mod items;
+mod melee;
 mod merchant;
 mod online;
 mod players;
@@ -105,6 +106,22 @@ struct ItemQuantity {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "condition", rename_all = "snake_case", deny_unknown_fields)]
 enum Condition {
+    /// The local player faces the specified cardinal direction.
+    FacingDirection {
+        direction: movement::ActionDirection,
+    },
+    /// The given object occupies the tile directly ahead.
+    FacingObject { object_id: NonZeroU32 },
+    /// A player or monster is exactly one cardinal tile away.
+    TargetAdjacent { object_id: NonZeroU32 },
+    /// The specified actor is alone directly ahead. Geometry only.
+    TargetAttackable { object_id: NonZeroU32 },
+    /// Next daemon Assail submission, or confirm a specific retained command ID.
+    AttackSubmitted { command_id: Option<NonZeroU32> },
+    /// A new meter is strictly lower than the previous known reading.
+    TargetHealthDecreased { object_id: NonZeroU32 },
+    /// A new meter is strictly higher than the previous known reading.
+    TargetHealthIncreased { object_id: NonZeroU32 },
     /// Accumulate positive EXP changes after subscribing. Defaults to one point.
     ExperienceGained { amount: Option<NonZeroU64> },
     /// Accumulate positive AP changes after subscribing. Defaults to one point.
@@ -520,6 +537,23 @@ impl GoldChange {
 #[derive(Serialize)]
 #[serde(tag = "condition", rename_all = "snake_case")]
 enum Outcome {
+    FacingDirection {
+        direction: movement::ActionDirection,
+    },
+    FacingObject {
+        object_id: u32,
+    },
+    TargetAdjacent {
+        object_id: u32,
+    },
+    TargetAttackable {
+        object_id: u32,
+    },
+    AttackSubmitted {
+        command_id: u32,
+    },
+    TargetHealthDecreased(melee::Change),
+    TargetHealthIncreased(melee::Change),
     ExperienceGained {
         gained: u64,
         experience: u32,
@@ -998,6 +1032,12 @@ impl Condition {
             Self::MapChanged {}
             | Self::ObjectMoved { .. }
             | Self::ObjectOutOfRange { .. }
+            | Self::FacingDirection { .. }
+            | Self::FacingObject { .. }
+            | Self::TargetAdjacent { .. }
+            | Self::TargetAttackable { .. }
+            | Self::TargetHealthDecreased { .. }
+            | Self::TargetHealthIncreased { .. }
             | Self::TargetInRange { .. }
             | Self::TargetOutOfRange { .. }
             | Self::TargetAvailable(_)
@@ -1161,6 +1201,10 @@ impl Condition {
                 let spell = ability::learned_spell(pid, current, selector)?;
                 Ok((!spell.cooldown.active).then_some(Outcome::SpellReady { slot: spell.slot }))
             }
+            Self::FacingDirection { .. }
+            | Self::FacingObject { .. }
+            | Self::TargetAdjacent { .. }
+            | Self::TargetAttackable { .. } => Ok(melee::position(pid, self, current)),
             _ => Ok(self.evaluate(starting_map, previous, current, merchant)),
         }
     }
@@ -1469,6 +1513,13 @@ impl Condition {
                 })
             }
             Self::CastIdle {} => (!character?.is_casting).then_some(Outcome::CastIdle {}),
+            Self::FacingDirection { .. }
+            | Self::FacingObject { .. }
+            | Self::TargetAdjacent { .. }
+            | Self::TargetAttackable { .. } => None,
+            Self::TargetHealthDecreased { .. }
+            | Self::TargetHealthIncreased { .. }
+            | Self::AttackSubmitted { .. } => None,
             Self::TargetInRange {
                 object_id,
                 distance,
@@ -2007,6 +2058,12 @@ async fn observe(
                 | Condition::TileUnoccupied(_)
                 | Condition::ObjectMoved { .. }
                 | Condition::ObjectOutOfRange { .. }
+                | Condition::FacingDirection { .. }
+                | Condition::FacingObject { .. }
+                | Condition::TargetAdjacent { .. }
+                | Condition::TargetAttackable { .. }
+                | Condition::TargetHealthDecreased { .. }
+                | Condition::TargetHealthIncreased { .. }
                 | Condition::TargetInRange { .. }
                 | Condition::TargetOutOfRange { .. }
                 | Condition::TargetAvailable(_)
@@ -2047,6 +2104,14 @@ async fn observe(
                     outcome,
                 ));
             }
+        }
+        if let Some(outcome) =
+            melee::health(condition, previous.as_deref(), current, &client.combat)
+        {
+            return Ok((
+                EventObservation::from_snapshot(pid, identity, current),
+                outcome,
+            ));
         }
         if let Some(outcome) = combat::observed(condition, current, &client.combat) {
             return Ok((
@@ -2129,6 +2194,8 @@ pub(super) async fn run(
             | Condition::EmoteRequested(_)
     )
     .then(|| state.subscribe());
+    let attacks = matches!(args.condition, Condition::AttackSubmitted { .. })
+        .then(|| state.attacks.subscribe());
     let (registry, changes) = state.subscribe_observations();
     let client = resolve_client(&registry, &args.client)?;
     let identity = snapshot::connected(client)?;
@@ -2199,6 +2266,7 @@ pub(super) async fn run(
             StatusCode::GATEWAY_TIMEOUT, "wait_timeout", "Condition was not observed before the deadline", Some(pid))),
         result = observe(server, changes, identity, &args.condition, initial, merchant.as_ref(),(&combat,&gains)) => result?,
         result = event => result?,
+        result = melee::submitted(state, identity, &args.condition, attacks) => result?,
         result = online::run(server, identity, &args.condition) => result?,
         result = travel::run(server, identity, &args.condition) => result?,
         error = server.refreshes.run(state, identity, refresh) => return Err(error),

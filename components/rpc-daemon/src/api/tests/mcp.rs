@@ -199,7 +199,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 115);
+    assert_eq!(tools.len(), 119);
     for old in [
         "interact",
         "dismiss_dialog",
@@ -240,6 +240,8 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_slot_layout",
         "get_snapshot",
         "get_object",
+        "get_facing_object",
+        "check_attack_position",
         "get_progression",
         "get_ability_progress",
         "get_session_stats",
@@ -267,6 +269,8 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "record_route",
         "save_route",
         "delete_route",
+        "assail",
+        "move_to_attack_position",
         "start_session",
         "start_patrol",
         "pause_patrol",
@@ -487,7 +491,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         json!(["y"])
     );
     let wait = &find("wait_for")["inputSchema"];
-    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 129);
+    assert_eq!(wait["oneOf"].as_array().unwrap().len(), 136);
     for old in [
         "emoted",
         "pickup_failed",
@@ -520,6 +524,13 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(condition(name)["properties"]["follow_id"]["minimum"], 1);
     }
     for name in [
+        "facing_direction",
+        "facing_object",
+        "target_adjacent",
+        "target_attackable",
+        "attack_submitted",
+        "target_health_decreased",
+        "target_health_increased",
         "experience_gained",
         "experience_at_least",
         "ability_points_gained",

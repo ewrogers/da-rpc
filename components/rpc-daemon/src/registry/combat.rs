@@ -30,6 +30,8 @@ pub(crate) enum Kind {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct Event {
+    #[serde(skip)]
+    pub(crate) previous_health: Option<u8>,
     pub(crate) object_id: u32,
     pub(crate) object_type: WorldObjectKind,
     name: Option<String>,
@@ -113,6 +115,7 @@ impl Event {
         };
         let (x, y) = entity.position();
         Some(Self {
+            previous_health: None,
             object_id: entity.id(),
             object_type: entity.into(),
             name,
@@ -134,7 +137,7 @@ pub(crate) struct Combat {
     pub(crate) health: BTreeMap<u32, Health>,
 }
 
-fn same_actor(a: &WorldObject, b: &WorldObject) -> bool {
+pub(crate) fn same_actor(a: &WorldObject, b: &WorldObject) -> bool {
     a.id() == b.id()
         && match (a, b) {
             (WorldObject::Player { name: x, .. }, WorldObject::Player { name: y, .. }) => x == y,
@@ -226,7 +229,7 @@ impl Combat {
             }
             StateUpdate::Entity(update) => {
                 let now = chrono::Utc::now().timestamp_millis();
-                let Some(entry) = Event::read(event, now) else {
+                let Some(mut entry) = Event::read(event, now) else {
                     return;
                 };
                 let data = Arc::make_mut(cache);
@@ -238,6 +241,7 @@ impl Combat {
                         .as_deref()
                         .is_some_and(|objects| objects.iter().any(|o| same_actor(o, entity)))
                 {
+                    entry.previous_health = data.health.get(&entity.id()).map(|h| h.health_percent);
                     data.health.insert(
                         entity.id(),
                         Health {

@@ -23,7 +23,11 @@ pub(super) enum Kind {
 impl Kind {
     pub(super) fn for_condition(condition: &Condition) -> Option<Self> {
         match condition {
-            Condition::Arrived { .. } => Some(Self::Arrival),
+            Condition::FacingDirection { .. }
+            | Condition::FacingObject { .. }
+            | Condition::TargetAttackable { .. }
+            | Condition::TargetAdjacent { .. }
+            | Condition::Arrived { .. } => Some(Self::Arrival),
             Condition::EquipmentChanged { .. }
             | Condition::DurabilityIncreased(_)
             | Condition::DurabilityFull(_) => Some(Self::Equipment),

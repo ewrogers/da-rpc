@@ -93,6 +93,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`check_walk_route`](#preview-a-walk) | Check an exact walk for blockers and unknown steps without moving |
 | [`get_tile_info`](#check-a-tile) | Observed objects, occupancy, waypoints and confirmed gateways on one tile |
 | [`look_at_tile`](#inspect-a-tile) | Server description of the tile ahead or at specific coordinates |
+| [`get_facing_object`, `check_attack_position`](#position-for-a-basic-attack) | Inspect the tile ahead and melee positioning |
+| [`move_to_attack_position`, `assail`](#position-for-a-basic-attack) | Approach and face an actor or submit a single basic attack |
 | [`get_object`, `find_lowest_health_object`](#observe-combat) | Inspect one visible object or find the lowest observed health percentage within range |
 | [`get_combat_events`, `get_group_health`](#observe-combat) | Read recent damage meters, animations and visual effects or check other group members |
 | [`get_nearby_objects`](#read-nearby-objects) | Visible players, monsters, mundanes and items, with optional filters and profile detail |
@@ -210,6 +212,45 @@ An unavailable collection is `null`. A known collection with no matches is
 Separate reads can span revisions. Compare `observation.revision` and
 `observation.event_sequence` within the same client instance before
 combining their results.
+
+## Position for a basic attack
+
+| Tool | Example arguments |
+| --- | --- |
+| `get_facing_object` | `{"client":"42"}` |
+| `check_attack_position` | `{"client":"42","object_id":1843}` |
+| `move_to_attack_position` | `{"client":"42","object_id":1843}` |
+| `assail` | `{"client":"42","object_id":1843}` |
+
+Use `get_facing_object` to inspect the tile one cardinal step ahead.
+It returns the direction, tile and all observed objects on it, including
+items. The tile is null when facing off the map. Facing requires a local
+player object whose coordinates agree with the character's map location.
+
+`check_attack_position` reports distance, adjacency, current direction and
+the direction toward a visible player or monster. A missing direction is
+unknown. The `attackable` flag requires the intended actor directly ahead
+with no other player or creature sharing that tile. Ground items are ignored.
+This checks geometry only. Server rules, timing and other restrictions can
+still prevent a hit.
+
+`move_to_attack_position` reserves the client's travel slot and plans a route
+to a cardinal neighbor on the current map. Route planning needs local terrain
+and avoids saved exits. Already adjacent characters can turn in place. The
+daemon verifies each step against a fresh snapshot, stops if the target
+moves or changes, and checks facing after at most one turn. The call returns
+the final position check and never attacks. It times out after 30 seconds.
+Use `stop_walking` to cancel. A failed approach can leave the character partway
+along the route.
+
+`assail` submits one [basic attack](skills.md#basic-attack-assail) in the
+current direction. Omit `object_id` for an unguarded attack. With an ID, the
+daemon requires a clear position check, then checks the character, target
+and facing again in a fresh snapshot before submitting. The native attack
+carries no target ID. An actor can still move between validation and execution.
+An accepted command may still be queued. Confirm its `command_id` with
+`attack_submitted` before considering another action. Execution confirms local
+submission only. A later health change cannot identify who caused it.
 
 ## Observe combat
 
@@ -1929,6 +1970,11 @@ already have advanced.
 | `object_in_range` | Supply `object_id` and optionally `distance` (default 1). Matches immediately or when either position changes into range. Returns `object_id` and actual `distance`. Leaving the starting map fails with `map_changed`. |
 | `effect_applied` | With `icon`, matches when that effect is active. Omit it to wait for a newly active icon. Returns `icon`. |
 | `effect_removed` | With `icon`, matches as soon as the icon is absent from a known effect list, including immediately. Omit it to wait for an observed icon to disappear. Returns `icon`. |
+| `facing_direction` | Supply `direction` as `north`, `east`, `south` or `west`. Matches the observed local player direction. |
+| `facing_object` | The supplied `object_id` occupies the tile directly ahead. Includes items. |
+| `target_adjacent`, `target_attackable` | A visible player or monster with the supplied `object_id` is exactly one cardinal step away. The second condition also requires facing it with no other actor on that tile. |
+| `attack_submitted` | Subscribe before a daemon Assail request or supply a retained `command_id`. Matches only an executed basic attack. Manual client attacks are outside this wait. |
+| `target_health_decreased`, `target_health_increased` | Supply `object_id`. Compare a new remaining-health meter against its previous known percentage. The first reading establishes a baseline. Equal readings, view loss and unknown health never count as changes. Returns both percentages and the matching event sequence. |
 | `experience_gained`, `ability_points_gained` | Sum observed positive changes since the wait began. Optional `amount` is a positive integer, default 1. Returns `gained` and the current counter. No session is required. |
 | `experience_at_least`, `ability_points_at_least` | Match immediately when the known current total reaches or exceeds `threshold`. |
 | `level_up`, `ability_level_up` | Wait for the character level or ability level to increase. Return `previous_level` and `level`. |

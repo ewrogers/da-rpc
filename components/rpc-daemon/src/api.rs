@@ -135,6 +135,7 @@ pub(crate) const OPENAPI_STACK_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) struct ApiState {
     snapshot: Arc<RwLock<Arc<RegistrySnapshot>>>,
     observations: broadcast::Sender<Arc<RegistrySnapshot>>,
+    pub(crate) attacks: broadcast::Sender<(RegistryClientIdentity, u32, bool)>,
     lifecycle: Arc<dyn LifecycleControl>,
     events: Sender<DaemonEvent>,
     commands: SyncSender<CommandCall>,
@@ -170,6 +171,7 @@ impl ApiState {
             lifecycle,
             events,
             commands,
+            attacks: broadcast::channel(64).0,
             published_events,
             messages: Arc::new(RwLock::new(MessageStore::default())),
             spell_feedback: Arc::new(Mutex::new(SpellFeedbackTrackers::default())),

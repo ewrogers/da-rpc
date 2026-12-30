@@ -1,4 +1,5 @@
 mod follow;
+mod melee;
 mod routes;
 mod saved_routes;
 mod terrain;

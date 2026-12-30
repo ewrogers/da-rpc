@@ -8,6 +8,7 @@ mod combat;
 mod compat;
 mod feedback;
 mod inventory;
+mod melee;
 mod merchant;
 mod navigation;
 mod nearby;
@@ -789,6 +790,37 @@ impl Server {
     #[tool(annotations(read_only_hint = true))]
     fn get_session_stats(&self, Parameters(q): Parameters<Client>) -> ToolResult {
         result(self.sessions.stats(&self.state, &q.client))
+    }
+
+    /// Read the tile directly ahead and all its observed objects, including items.
+    #[tool(annotations(read_only_hint = true))]
+    fn get_facing_object(&self, Parameters(q): Parameters<Client>) -> ToolResult {
+        result(melee::ahead(&self.state, &q.client))
+    }
+
+    /// Check cardinal adjacency and facing for a visible player or monster. No attack.
+    #[tool(annotations(read_only_hint = true))]
+    fn check_attack_position(&self, Parameters(q): Parameters<melee::Target>) -> ToolResult {
+        result(melee::check(&self.state, q))
+    }
+
+    /// Approach a stationary player or monster and face it without attacking. Stops on target movement.
+    #[tool(annotations(read_only_hint = false, idempotent_hint = false))]
+    async fn move_to_attack_position(
+        &self,
+        Parameters(q): Parameters<melee::Target>,
+    ) -> ToolResult {
+        result(travel::melee::approach(self, q).await)
+    }
+
+    /// Submit one directional basic attack. Optional object_id checks a fresh snapshot before submission. No target lock.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn assail(&self, Parameters(q): Parameters<melee::Attack>) -> ToolResult {
+        command(melee::attack(&self.state, q).await)
     }
 
     /// Read the current skillbook.

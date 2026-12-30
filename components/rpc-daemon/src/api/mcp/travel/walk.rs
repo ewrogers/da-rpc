@@ -23,6 +23,7 @@ const MAP_SETTLE: Duration = Duration::from_millis(750);
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub(super) enum LegKind {
     Follow { object_id: u32, target: Position },
+    Approach { object_id: u32, target: Position },
     Patrol,
     Walk,
     Gateway { expected: Option<Position> },
@@ -248,8 +249,21 @@ pub(super) async fn walk(
     if let LegKind::Follow {
         object_id,
         target: expected,
+    }
+    | LegKind::Approach {
+        object_id,
+        target: expected,
     } = kind
     {
+        if matches!(kind, LegKind::Approach { .. })
+            && !crate::api::mcp::melee::unchanged(initial, &fresh, object_id)
+        {
+            return Err(conflict(
+                pid,
+                "target_moved",
+                "Target moved or changed before the step",
+            ));
+        }
         if fresh.world_generation != initial.world_generation
             || super::follow::target(pid, &fresh, object_id)? != expected
         {

@@ -2,6 +2,7 @@
 
 pub(super) mod follow;
 mod graph;
+pub(super) mod melee;
 pub(super) mod patrol;
 pub(super) mod progress;
 pub(super) mod routes;

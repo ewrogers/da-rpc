@@ -47,7 +47,7 @@ pub(super) fn validate(
         |message| ApiError::new(StatusCode::BAD_REQUEST, "invalid_wait", message, Some(pid));
     let (x, y) = match condition {
         Condition::GroundItemAppeared(f) | Condition::GroundItemDisappeared(f) => (f.x, f.y),
-        Condition::PickupFailed(f) => {
+        Condition::PickupCarryLimitReached(f) => {
             if f.name.as_ref().is_some_and(|s| s.trim().is_empty()) {
                 return Err(invalid("Invalid pickup item name"));
             }
@@ -75,7 +75,7 @@ impl PickupFilter {
         {
             return None;
         }
-        Some(Outcome::PickupFailed {
+        Some(Outcome::PickupCarryLimitReached {
             x: position.x,
             y: position.y,
             destination_slot,

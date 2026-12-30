@@ -175,7 +175,7 @@ async fn inspection_refreshes_a_player_by_name_or_id_and_rejects_missing_or_ambi
         ("inspect_player", json!({"client":"42","target":"EIDOLON"})),
         (
             "wait_for",
-            json!({"client":"42","condition":"player_visible","name":"eidolon","timeout_ms":100}),
+            json!({"client":"42","condition":"player_in_view","name":"eidolon","timeout_ms":100}),
         ),
     ] {
         let result = routed(snapshot.clone(), name, args, None, None).await;
@@ -347,14 +347,20 @@ async fn emotes_share_client_codes_and_wait_for_the_first_matching_outgoing_requ
             Some(CommandKind::Emote(code)),
         )
         .await;
-        args["condition"] = json!("emoted");
+        args["condition"] = json!("emote_requested");
         args["timeout_ms"] = json!(500);
         let data = wait_during(args, vec![batch(vec![emote(1), emote(code), emote(2)])]).await;
         assert_eq!(data["code"], code);
         assert_eq!(data["name"], name);
         assert_eq!(data["observation"]["event_sequence"], 4);
     }
-    let any = json!({"client":"42","condition":"emoted","timeout_ms":500});
+    let legacy = wait_during(
+        json!({"client":"42","condition":"emoted","timeout_ms":500}),
+        vec![batch(vec![emote(3)])],
+    )
+    .await;
+    assert_eq!(legacy["condition"], "emoted");
+    let any = json!({"client":"42","condition":"emote_requested","timeout_ms":500});
     let reply = wait_during(any, vec![batch(vec![emote(3), emote(13)])]).await;
     assert_eq!(reply["name"], "wink");
 }
@@ -374,12 +380,15 @@ async fn malformed_social_tools_and_filters_do_not_dispatch() {
         ("emote", json!({"name":"wave","code":13})),
         ("emote", json!({"code":11})),
         ("emote", json!({"name":"invented"})),
-        ("wait_for", json!({"condition":"emoted","code":36})),
+        ("wait_for", json!({"condition":"emote_requested","code":36})),
         (
             "wait_for",
-            json!({"condition":"emoted","name":"wave","code":13}),
+            json!({"condition":"emote_requested","name":"wave","code":13}),
         ),
-        ("wait_for", json!({"condition":"emoted","name":"invented"})),
+        (
+            "wait_for",
+            json!({"condition":"emote_requested","name":"invented"}),
+        ),
         ("wait_for", json!({"condition":"player_online","name":" "})),
         (
             "wait_for",
@@ -448,10 +457,10 @@ async fn malformed_social_tools_and_filters_do_not_dispatch() {
             "send_message",
             json!({"channel":"say","content":"hi","unknown":true}),
         ),
-        ("wait_for", json!({"condition":"player_visible","name":" "})),
+        ("wait_for", json!({"condition":"player_in_view","name":" "})),
         (
             "wait_for",
-            json!({"condition":"player_inspected","name":"a".repeat(64)}),
+            json!({"condition":"player_profile_available","name":"a".repeat(64)}),
         ),
         (
             "wait_for",
@@ -496,7 +505,12 @@ async fn player_visibility_matches_a_tracked_hidden_player_unless_excluded() {
     let mut snapshot = game_snapshot();
     snapshot.objects.as_mut().unwrap()[0] = player(true, true);
     let app = enabled(state_with_snapshot(snapshot));
-    for condition in ["player_visible", "player_inspected"] {
+    for condition in [
+        "player_in_view",
+        "player_profile_available",
+        "player_visible",
+        "player_inspected",
+    ] {
         let mut args =
             json!({"client":"42","condition":condition,"name":"eiDOLOn","timeout_ms":75});
         let result = call(&app, "wait_for", args.clone()).await;
@@ -505,7 +519,11 @@ async fn player_visibility_matches_a_tracked_hidden_player_unless_excluded() {
         assert_eq!(data["name"], "Eidolon");
         assert_eq!(data["is_hidden"], true);
         assert_eq!(data["observation"]["event_sequence"], 2);
-        if condition == "player_inspected" {
+        assert_eq!(data["condition"], condition);
+        let text: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text, *data);
+        if matches!(condition, "player_profile_available" | "player_inspected") {
             assert_eq!(data["inspected_tick_ms"], 120);
         }
         args["include_hidden"] = json!(false);
@@ -515,7 +533,7 @@ async fn player_visibility_matches_a_tracked_hidden_player_unless_excluded() {
     let data = routed(
         game_snapshot(),
         "wait_for",
-        json!({"client":"42","condition":"player_visible","name":"Innkeeper","timeout_ms":40}),
+        json!({"client":"42","condition":"player_in_view","name":"Innkeeper","timeout_ms":40}),
         None,
         None,
     )
@@ -535,7 +553,7 @@ async fn player_waits_follow_an_appearance_and_later_profile_without_requesting_
         *is_hidden = true;
     }
     let visible = json!({
-        "client":"42","condition":"player_visible","name":"Aster","include_hidden":false,"timeout_ms":500
+        "client":"42","condition":"player_in_view","name":"Aster","include_hidden":false,"timeout_ms":500
     });
     let data = wait_during(
         visible,
@@ -554,7 +572,7 @@ async fn player_waits_follow_an_appearance_and_later_profile_without_requesting_
     assert_eq!(data["is_hidden"], false);
     assert_eq!(data["observation"]["event_sequence"], 4);
     let data = wait_during(
-        json!({"client":"42","condition":"player_inspected","name":"Eidolon","timeout_ms":500}),
+        json!({"client":"42","condition":"player_profile_available","name":"Eidolon","timeout_ms":500}),
         vec![batch(vec![StateUpdate::Player(PlayerUpdate {
             player: player(false, true),
             changes: PlayerInspectionChanges::all(),

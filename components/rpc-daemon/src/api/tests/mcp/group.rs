@@ -151,7 +151,7 @@ async fn answers_only_the_requested_pending_invitation_once() {
         let args = json!({"client":"42","invitation_id":7,"action":action});
         routed(
             with_group(group.clone()),
-            "respond_group_invite",
+            "respond_to_group_invite",
             args.clone(),
             None,
             Some(CommandKind::Group(GroupCommand::Respond {
@@ -162,7 +162,7 @@ async fn answers_only_the_requested_pending_invitation_once() {
         .await;
         let reply = routed(
             with_group(GroupState::default()),
-            "respond_group_invite",
+            "respond_to_group_invite",
             args,
             None,
             None,
@@ -286,14 +286,14 @@ async fn malformed_group_requests_and_self_invites_never_dispatch() {
         ("invite_to_group", json!({"target":"a".repeat(29)})),
         ("invite_to_group", json!({"target":"é"})),
         (
-            "respond_group_invite",
+            "respond_to_group_invite",
             json!({"invitation_id":0,"action":"accept"}),
         ),
         (
-            "respond_group_invite",
+            "respond_to_group_invite",
             json!({"invitation_id":7,"action":"ignore"}),
         ),
-        ("respond_group_invite", json!({"invitation_id":7})),
+        ("respond_to_group_invite", json!({"invitation_id":7})),
         ("leave_group", json!({"confirm_disband":"true"})),
         ("leave_group", json!({"leave_open":true})),
         (
@@ -442,7 +442,7 @@ async fn invitation_wait_catches_a_prompt_that_already_closed_in_the_same_commit
     assert_eq!(data["observation"]["event_sequence"], 5);
     let reply = routed(
         with_group(one),
-        "respond_group_invite",
+        "respond_to_group_invite",
         json!({"client":"42","invitation_id":data["invitation_id"],"action":"accept"}),
         None,
         None,

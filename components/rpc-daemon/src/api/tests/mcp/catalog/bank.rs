@@ -238,7 +238,7 @@ async fn eligible_items_match_the_picker_and_inventory_in_the_same_observation()
         let (state, _) = picker(label);
         let data = routed_with_state(
             state.clone(),
-            "get_eligible_items",
+            "get_eligible_inventory_items",
             json!({"client":"42","name":"bEL","slot":1}),
             None,
             None,
@@ -271,8 +271,14 @@ async fn eligible_items_match_the_picker_and_inventory_in_the_same_observation()
             json!({"client":"42","name":"hat","slot":1}),
             json!({"client":"42","name":"belt","slot":2}),
         ] {
-            let data =
-                routed_with_state(state.clone(), "get_eligible_items", args, None, None).await;
+            let data = routed_with_state(
+                state.clone(),
+                "get_eligible_inventory_items",
+                args,
+                None,
+                None,
+            )
+            .await;
             assert_eq!(data["items"], json!([]));
             assert_eq!(data["total"], 0);
         }
@@ -285,7 +291,7 @@ async fn an_empty_picker_is_distinct_from_missing_history_and_stale_inventory() 
     let args = json!({"client":"42"});
     let data = routed_with_state(
         empty.clone(),
-        "get_eligible_items",
+        "get_eligible_inventory_items",
         args.clone(),
         None,
         None,
@@ -299,7 +305,7 @@ async fn an_empty_picker_is_distinct_from_missing_history_and_stale_inventory() 
     ] {
         denied(
             &state,
-            "get_eligible_items",
+            "get_eligible_inventory_items",
             args.clone(),
             "wrong_merchant_page",
         )
@@ -314,7 +320,13 @@ async fn an_empty_picker_is_distinct_from_missing_history_and_stale_inventory() 
         vec![row(6, 1), row(6, 2)],
     ] {
         let (state, _) = service_page("Sell", ModelDialogInteraction::Inventory(rows));
-        denied(&state, "get_eligible_items", args.clone(), "stale_item").await;
+        denied(
+            &state,
+            "get_eligible_inventory_items",
+            args.clone(),
+            "stale_item",
+        )
+        .await;
         denied(
             &state,
             "wait_for",
@@ -331,7 +343,7 @@ async fn an_empty_picker_is_distinct_from_missing_history_and_stale_inventory() 
     ] {
         denied(
             &state,
-            "get_eligible_items",
+            "get_eligible_inventory_items",
             args,
             "invalid_merchant_request",
         )

@@ -296,9 +296,15 @@ fn limit_message() -> StateUpdate {
 }
 
 #[tokio::test]
-async fn pickup_failed_matches_only_correlated_feedback() {
+async fn pickup_carry_limit_matches_only_correlated_feedback() {
+    let legacy = wait_during(
+        json!({"client":"42","condition":"pickup_failed","timeout_ms":500}),
+        vec![batch(vec![pickup(), limit_message()])],
+    )
+    .await;
+    assert_eq!(legacy["condition"], "pickup_failed");
     let args = json!({
-        "client":"42","condition":"pickup_failed","x":13,"y":20,
+        "client":"42","condition":"pickup_carry_limit_reached","x":13,"y":20,
         "name":"dark belt","timeout_ms":500
     });
     let result = wait_during(
@@ -306,7 +312,10 @@ async fn pickup_failed_matches_only_correlated_feedback() {
         vec![batch(vec![limit_message(), pickup(), limit_message()])],
     )
     .await;
-    assert_eq!(result["condition"], "pickup_failed", "{result}");
+    assert_eq!(
+        result["condition"], "pickup_carry_limit_reached",
+        "{result}"
+    );
     assert_eq!(result["reason"], "carry_limit");
     assert_eq!(result["item_name"], "Dark Belt");
     assert_eq!(result["limit"], 3);
@@ -323,8 +332,8 @@ async fn wait_filters_reject_partial_tiles_and_invalid_selectors() {
         json!({"condition":"ground_item_disappeared","object_id":0}),
         json!({"condition":"ground_item_disappeared","x":100,"y":0}),
         json!({"condition":"ground_item_appeared","name":"Dark Belt"}),
-        json!({"condition":"pickup_failed","y":20}),
-        json!({"condition":"pickup_failed","name":"  "}),
+        json!({"condition":"pickup_carry_limit_reached","y":20}),
+        json!({"condition":"pickup_carry_limit_reached","name":"  "}),
     ] {
         rejected(game_snapshot(), "wait_for", args).await;
     }
@@ -376,7 +385,7 @@ async fn map_changes_do_not_look_like_item_drops_or_pickups() {
     for condition in [
         "ground_item_disappeared",
         "ground_item_appeared",
-        "pickup_failed",
+        "pickup_carry_limit_reached",
     ] {
         let result = wait_during(
             json!({"client":"42","condition":condition,"x":13,"y":20,"timeout_ms":500}),
@@ -419,7 +428,7 @@ async fn pickup_feedback_does_not_match_ambiguous_attempts_or_other_filters() {
         (json!({"name":"Belt"}), vec![pickup(), limit_message()]),
     ] {
         args["client"] = json!("42");
-        args["condition"] = json!("pickup_failed");
+        args["condition"] = json!("pickup_carry_limit_reached");
         args["timeout_ms"] = json!(50);
         let result = wait_during(args, vec![batch(events)]).await;
         assert_eq!(result["error"]["code"], "wait_timeout", "{result}");

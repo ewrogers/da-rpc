@@ -49,7 +49,7 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | --- | --- |
 | `list_clients` | Tracked clients, identity and connection state |
 | `attach_client`, `detach_client` | Load or unload the configured DLL |
-| [`capture_frame`](#capture-a-frame) | 640 by 480 PNG with optional software cursor |
+| [`take_screenshot`](#capture-a-frame) | 640 by 480 PNG with optional software cursor |
 | [`get_snapshot`](#read-a-combined-snapshot) | Your character, map, route, effects and UI at one revision |
 | [`wait_for`](#wait-for-a-condition) | Wait for a condition with an optional deadline in milliseconds |
 | `get_character` | [Status](status.md), map, position and route |
@@ -61,7 +61,7 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`get_shop_items`, `get_bank_items`](#browse-a-shop-or-bank) | Filter and page through the open Buy or Withdraw Item list |
 | [`get_bank_prompt`](#deposit-or-withdraw-gold) | Read a banker's amount prompt, input limit and carried gold |
 | [`deposit_gold`, `withdraw_gold`](#deposit-or-withdraw-gold) | Submit one explicit gold amount on the corresponding bank prompt |
-| [`get_eligible_items`](#find-eligible-inventory-items) | List the inventory items offered on Sell, Fix Item or Deposit Item |
+| [`get_eligible_inventory_items`](#find-eligible-inventory-items) | List the inventory items offered on Sell, Fix Item or Deposit Item |
 | [`buy_item`](#buy-an-item) | Select one reviewed shop row with an optional total price limit |
 | [`request_item_quote`](#review-a-sale-or-repair) | Select a listed inventory item by name or slot on Sell or Fix Item |
 | [`get_sell_quote`](#review-a-sale-or-repair), [`get_repair_quote`](#check-a-repair-quote) | Read the offer or repair cost without answering |
@@ -82,13 +82,13 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`navigate_bulletin`, `close_bulletin`](#browse-boards-and-mail) | Navigate a board or mailbox and close the current session by revision |
 | [`get_group`](#manage-a-group) | Current roster, leader markers, settings and pending invitations |
 | [`set_group_open`](#allow-or-refuse-invitations) | Allow or refuse group invitations while solo |
-| [`invite_to_group`, `respond_group_invite`, `leave_group`](#manage-a-group) | Invite one player, answer a pending invitation or leave a group |
+| [`invite_to_group`, `respond_to_group_invite`, `leave_group`](#manage-a-group) | Invite one player, answer a pending invitation or leave a group |
 | [`get_exchange`](#trade-with-a-player) | Read the partner, both offers and acceptance flags |
-| [`start_exchange`, `add_to_exchange`, `respond_exchange`](#trade-with-a-player) | Offer an item or gold to another player, accept a reviewed exchange or cancel |
-| [`look_at`](#inspect-a-tile) | Server description of the tile ahead or at specific coordinates |
+| [`start_exchange`, `add_to_exchange`, `respond_to_exchange`](#trade-with-a-player) | Offer an item or gold to another player, accept a reviewed exchange or cancel |
+| [`look_at_tile`](#inspect-a-tile) | Server description of the tile ahead or at specific coordinates |
 | [`get_nearby_objects`](#read-nearby-objects) | Visible players, monsters, mundanes and items, with optional filters and profile detail |
-| [`interact`, `get_dialog`, `respond_dialog`](#talk-to-an-npc) | Start a conversation, read the current NPC page, and answer it |
-| [`get_message_dialogs`, `dismiss_dialog`](#read-and-dismiss-message-popups) | Read message popups and dismiss one by revision and ID |
+| [`talk_to_npc`, `get_dialog`, `respond_to_dialog`](#talk-to-an-npc) | Start a conversation, read the current NPC page, and answer it |
+| [`get_message_dialogs`, `dismiss_message_dialog`](#read-and-dismiss-message-popups) | Read message popups and dismiss one by revision and ID |
 | `turn` | `direction` is `north`, `east`, `south` or `west`. Turning can interrupt a walk. |
 | [`walk_step`](#move-and-face-an-object) | One cardinal step in the supplied `direction` |
 | [`walk_to_object`, `face_object`](#move-and-face-an-object) | Approach or face a visible object by ID |
@@ -96,7 +96,7 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`save_waypoint`, `get_waypoints`, `delete_waypoint`](#save-a-waypoint) | Save the current tile, find saved tiles or delete one by name |
 | [`plan_travel`, `travel_to`](#travel-between-maps) | Preview or follow a route to a waypoint or a map and optional tile |
 | [`get_travel_status`](#check-trip-progress) | Read the active leg, remaining crossings, doorway wait or trip result |
-| [`select_field_map`](#choose-a-field-map-destination) | Choose a destination on the active field map |
+| [`select_field_map_destination`](#choose-a-field-map-destination) | Choose a destination on the active field map |
 | `walk_to` | Integer `x` and `y` use zero-based tiles within the current map. |
 | `stop_walking` | Cancel the active trip or probe and the current route. An accepted step can still finish. |
 | `get_command_status` | Numeric `command_id` for the same DLL instance |
@@ -107,6 +107,32 @@ through `wait_for` with `arrived`, `get_character` or [movement events](movement
 Failed, cancelled, and timed-out commands set `isError` and retain their
 command status. A lost response does not tell you whether the command ran.
 Check state before submitting another action.
+
+## Updated tool and wait names
+
+Use the names in `tools/list` for new calls. Older clients can still send
+the previous names. Both spellings use the same handlers and validation.
+A successful wait returns the spelling the caller supplied in `condition`.
+Update any host allowlists when switching names.
+
+| Previous tool | Current tool |
+| --- | --- |
+| `interact` | `talk_to_npc` |
+| `dismiss_dialog` | `dismiss_message_dialog` |
+| `select_field_map` | `select_field_map_destination` |
+| `look_at` | `look_at_tile` |
+| `get_eligible_items` | `get_eligible_inventory_items` |
+| `capture_frame` | `take_screenshot` |
+| `respond_dialog` | `respond_to_dialog` |
+| `respond_group_invite` | `respond_to_group_invite` |
+| `respond_exchange` | `respond_to_exchange` |
+
+| Previous wait | Current wait |
+| --- | --- |
+| `player_visible` | `player_in_view` |
+| `player_inspected` | `player_profile_available` |
+| `pickup_failed` | `pickup_carry_limit_reached` |
+| `emoted` | `emote_requested` |
 
 ## Read a combined snapshot
 
@@ -204,7 +230,7 @@ or wait for the next poll. The client can reuse a result for one second.
 Brief changes between replies can go unseen. `received_tick_ms` identifies
 the Who reply. `observation` describes the current client snapshot.
 
-Use `player_visible` to wait for a named player in the current view. This
+Use `player_in_view` to wait for a named player in the current view. This
 matches immediately if the client already tracks that player by name.
 A tracked player can still have `is_hidden: true`, for example after a
 translucent draw. To require a non-hidden draw, pass `include_hidden: false`.
@@ -213,13 +239,13 @@ detect players absent from the client's object list.
 
 | Tool | Example arguments |
 | --- | --- |
-| `wait_for` | `{"client":"42","condition":"player_visible","name":"Eidolon","include_hidden":false}` |
-| `wait_for` | `{"client":"42","condition":"player_inspected","name":"Eidolon"}` |
+| `wait_for` | `{"client":"42","condition":"player_in_view","name":"Eidolon","include_hidden":false}` |
+| `wait_for` | `{"client":"42","condition":"player_profile_available","name":"Eidolon"}` |
 | `get_nearby_objects` | `{"client":"42","object_id":1843,"detail":"full"}` |
 | `inspect_player` | `{"client":"42","target":1843}` |
 
 Use the actual `object_id` from the wait. Both waits use the full name,
-ignore ASCII case and reject ambiguous names. `player_inspected` checks
+ignore ASCII case and reject ambiguous names. `player_profile_available` checks
 for a cached [player profile](world.md#player-profiles). An automatic
 inspection on appearance can satisfy it. Use `inspect_player` with a
 positive object ID or an unambiguous player name to request a fresh
@@ -284,7 +310,7 @@ For example, suppose Silo is running on PID 42 and Eidolon on PID 73.
 | --- | --- |
 | `invite_to_group` | `{"client":"42","target":"Eidolon"}` |
 | `wait_for` | `{"client":"73","condition":"group_invitation_received","inviter":"Silo"}` |
-| `respond_group_invite` | `{"client":"73","invitation_id":7,"action":"accept"}` |
+| `respond_to_group_invite` | `{"client":"73","invitation_id":7,"action":"accept"}` |
 | `wait_for` | `{"client":"42","condition":"group_member_joined","name":"Eidolon"}` |
 
 The target can be a player name or a positive numeric player ID from
@@ -331,7 +357,7 @@ must fit the stack and the range 1 through 255.
 | `wait_for` | `{"client":"42","condition":"exchange_opened","partner":"Eidolon"}` |
 | `get_exchange` | `{"client":"42"}` |
 | `add_to_exchange` | `{"client":"42","exchange_id":17,"partner":"Eidolon","offer":{"gold":5}}` |
-| `respond_exchange` | `{"client":"42","action":"cancel","exchange_id":17,"partner":"Eidolon"}` |
+| `respond_to_exchange` | `{"client":"42","action":"cancel","exchange_id":17,"partner":"Eidolon"}` |
 
 Use the actual `exchange.id` and `exchange.partner` from `get_exchange`
 when adding or cancelling. A closed exchange returns `exchange: null`.
@@ -388,7 +414,7 @@ following calls use object 1843 as an example.
 | `walk_to_object` | `{"client":"42","object_id":1843}` |
 | `wait_for` | `{"client":"42","condition":"object_in_range","object_id":1843}` |
 | `face_object` | `{"client":"42","object_id":1843}` |
-| `interact` | `{"client":"42","target":1843}` |
+| `talk_to_npc` | `{"client":"42","target":1843}` |
 
 Both `walk_to_object` and `object_in_range` accept `distance` from 0 through
 255, defaulting to 1. Distance is the sum of the horizontal and vertical
@@ -624,7 +650,7 @@ If you know the destination, wait for `field_destination_available` by
 and reuse `destination_index`. To see all choices, wait for
 `field_map_opened`, then read `field_map` from
 `get_snapshot`. Choose a destination by its zero-based `index`. Pass the
-panel's own `revision` and the index to `select_field_map`.
+panel's own `revision` and the index to `select_field_map_destination`.
 
 ```json
 {"client":"42","revision":11,"destination_index":0}
@@ -638,7 +664,7 @@ a destination on another map.
 
 ## Inspect a tile
 
-Call `look_at` with `{"client":"42"}` for the tile ahead. To examine a tile
+Call `look_at_tile` with `{"client":"42"}` for the tile ahead. To examine a tile
 from `get_nearby_objects`, pass both zero-based coordinates on the current
 map, for example `{"client":"42","x":11,"y":22}`.
 
@@ -746,7 +772,7 @@ request, start the wait first in a separate call.
 
 | Tool | Example arguments |
 | --- | --- |
-| `wait_for` | `{"client":"42","condition":"emoted","name":"wave"}` |
+| `wait_for` | `{"client":"42","condition":"emote_requested","name":"wave"}` |
 | `emote` | `{"client":"42","code":13}` |
 
 The wait sees only the selected client's outgoing emote requests, including
@@ -906,7 +932,7 @@ lost, open the service again.
 
 ## Find eligible inventory items
 
-Use `get_eligible_items` on a `sell`, `fix_item` or `deposit_item` inventory
+Use `get_eligible_inventory_items` on a `sell`, `fix_item` or `deposit_item` inventory
 picker to see which items the NPC lists. Optional `name` matches a substring
 ignoring ASCII case. Optional `slot` is a one-based inventory slot from 1 to
 59. Supply both to require both filters.
@@ -938,7 +964,7 @@ priced at 15 gold or less. Use the revisions returned by your client.
 
 Buy and Withdraw Item share the same [item list format](dialogs.md#select-items-across-tabs-and-pages).
 daRPC identifies the service from a selection through `open_merchant_service`
-or `respond_dialog` and the NPC's direct reply. A refreshed list from that
+or `respond_to_dialog` and the NPC's direct reply. A refreshed list from that
 NPC stays readable. A different NPC or a gap in dialog history clears
 the context. On `wrong_merchant_page`, reopen the service.
 
@@ -1140,7 +1166,7 @@ calling `pickup_item`. Replace `812` with the returned `object_id`.
 | --- | --- |
 | New item on a tile | `{"client":"42","condition":"ground_item_appeared","x":11,"y":22}` |
 | That item leaves view | `{"client":"42","condition":"ground_item_disappeared","object_id":812}` |
-| Pickup hits a carry limit | `{"client":"42","condition":"pickup_failed","x":11,"y":22,"name":"Rum"}` |
+| Pickup hits a carry limit | `{"client":"42","condition":"pickup_carry_limit_reached","x":11,"y":22,"name":"Rum"}` |
 
 Ground items have no observed name. Filter by `object_id`, `sprite`,
 `dye_color` and optionally both `x` and `y`. All supplied filters must match
@@ -1149,7 +1175,7 @@ an existing ID does not count as a new item. A disappearance can also mean
 another player took it or the item left your view. Check your inventory or
 gold to confirm you collected it.
 
-`pickup_failed` uses the [pickup feedback](inventory.md) associated with a
+`pickup_carry_limit_reached` uses the [pickup feedback](inventory.md) associated with a
 single pending attempt within five seconds. It accepts an optional exact
 item `name` ignoring ASCII case, and an optional tile. It returns `reason`
 (`carry_limit`), `item_name`, `limit`, `destination_slot`, `x` and `y`.
@@ -1221,15 +1247,15 @@ These tools do not compose, submit, delete or highlight entries.
 ## Talk to an NPC
 
 Find a visible Mundane with `get_nearby_objects` and `types` set to
-`["mundane"]`. Pass its numeric ID or case-insensitive name to `interact`.
+`["mundane"]`. Pass its numeric ID or case-insensitive name to `talk_to_npc`.
 A name selects the first matching Mundane, so use an ID for duplicate names.
 
 | Tool | Example arguments |
 | --- | --- |
-| `interact` | `{"client":"42","target":"Innkeeper"}` |
+| `talk_to_npc` | `{"client":"42","target":"Innkeeper"}` |
 | `wait_for` | `{"client":"42","condition":"dialog_opened"}` |
 | `get_dialog` | `{"client":"42"}` |
-| `respond_dialog` | `{"client":"42","revision":7,"action":"select","index":0}` |
+| `respond_to_dialog` | `{"client":"42","revision":7,"action":"select","index":0}` |
 | `wait_for` | `{"client":"42","condition":"dialog_changed","revision":7}` |
 
 Read the [NPC dialog](dialogs.md) before choosing an answer. The example
@@ -1256,7 +1282,7 @@ or transfer items. Confirm those actions with the user first.
 Call `get_message_dialogs` with `{"client":"42"}` to read the
 [message popups](message-dialogs.md) used by actions such as sense and look.
 The result contains `observation` and `state`. Use `state.revision` and the
-opaque `id` of one entry in `state.dialogs` for `dismiss_dialog`.
+opaque `id` of one entry in `state.dialogs` for `dismiss_message_dialog`.
 
 ```json
 {"client":"42","revision":12,"id":5}
@@ -1264,7 +1290,7 @@ opaque `id` of one entry in `state.dialogs` for `dismiss_dialog`.
 
 Reads may reuse a snapshot for up to 250 milliseconds. Dismissal checks a
 fresh snapshot first. On `stale_message_dialogs` or `invalid_message_dialog`,
-read the popups again. To close an NPC conversation, use `respond_dialog`
+read the popups again. To close an NPC conversation, use `respond_to_dialog`
 with `action` set to `close`.
 
 ## Wait for a condition
@@ -1326,7 +1352,7 @@ already have advanced.
 | `slot_empty` | A specified `panel` and `slot` are known to be empty. Can match immediately. |
 | `ground_item_appeared` | A [new ground item](#watch-a-ground-item) enters view. An explicit `object_id` can also match an item already visible. |
 | `ground_item_disappeared` | A matching ground item leaves a known view after the wait begins. Returns its last observed details. |
-| `pickup_failed` | Next correlated carry-limit rejection. Optionally filter by item `name` or the attempted tile. |
+| `pickup_carry_limit_reached` | Next correlated carry-limit rejection. Optionally filter by item `name` or the attempted tile. |
 | `item_quantity` | Supply `quantity` and either `name` or `slot` as for `use_item`. Matches the exact total across all matching stacks by name, or the quantity in one slot. Returns `quantity`. Zero matches absence or an empty slot. |
 | `item_quantity_increased` | A [quantity](#verify-an-npc-request) rises by `name` or `slot`. Optional `from` supplies the pre-action count. Returns `previous_quantity`, `quantity` and signed `delta`. |
 | `item_quantity_decreased` | Same arguments and result as `item_quantity_increased` for a decrease, including removal of the last copy. |
@@ -1337,8 +1363,8 @@ already have advanced.
 | `gold_changed` | Returns `previous_gold`, `gold` and signed `delta`. Supply an optional pre-action balance in `from` for an immediate comparison. Otherwise waits for a balance change after the call starts. |
 | `gold_increased`, `gold_decreased` | Carried gold rose or fell, respectively. Optional `from` supplies a fixed pre-action balance and allows an immediate match. Otherwise compares successive committed observations for the same character and world. Returns `previous_gold`, `gold` and signed `delta`. |
 | `equipment_changed` | Returns the first equipment `slot` where an item was added, removed, or changed. Supply `slot` to watch one slot. Compares name, sprite and dye color. Durability changes and outgoing requests alone do not match. |
-| `player_visible` | A player with the given `name` is in view. Includes hidden players by default. Set `include_hidden` to false to exclude them. Returns `object_id`, `name`, `x`, `y` and `is_hidden`. |
-| `player_inspected` | Same player filters and result as `player_visible`. Also requires a cached profile and returns `inspected_tick_ms`. |
+| `player_in_view` | A player with the given `name` is in view. Includes hidden players by default. Set `include_hidden` to false to exclude them. Returns `object_id`, `name`, `x`, `y` and `is_hidden`. |
+| `player_profile_available` | Same player filters and result as `player_in_view`. Also requires a cached profile and returns `inspected_tick_ms`. |
 | `player_online` | Exact `name` on the selected client's Who list, optionally with a matching `state`. Returns `name`, `state` and `received_tick_ms`. |
 | `player_offline` | Exact `name` absent from the complete Who list. Returns `name` and `received_tick_ms`. |
 | `player_status_changed` | Consecutive Who replies show different states for `name`. Optional `state` selects the new state. Returns `name`, `previous_state`, `state` and `received_tick_ms`. |
@@ -1352,7 +1378,7 @@ already have advanced.
 | `effect_removed` | With `icon`, matches as soon as the icon is absent from a known effect list, including immediately. Omit it to wait for an observed icon to disappear. Returns `icon`. |
 | `skill_ready`, `spell_ready` | Supply `name` or `slot`. Returns the learned `slot` once its cooldown is inactive, including immediately if ready. |
 | `message_received` | Returns the next matching `message` on one `channel` or any of 1 through 7 `channels` (default `system`). Optional `sender` matches an exact name up to 15 bytes. Optional `contains` matches a literal substring up to 256 characters. Both filters must be nonblank and ignore ASCII case. |
-| `emoted` | Next outgoing emote from this client. Optionally filter by `name` or `code`. Returns `code` and `name`. |
+| `emote_requested` | Next outgoing emote from this client. Optionally filter by `name` or `code`. Returns `code` and `name`. |
 | `spell_finished` | Next [spell cast or cancellation](events.md#spell-events), optionally restricted to a one-based spellbook `slot` from 1 through 90. Returns `slot` and `outcome` (`cast` or `cancelled`). A cast confirms local submission only. |
 | `health_above`, `health_below` | Health is strictly above or below `threshold` in hit points. Returns `health`. |
 | `health_full` | Health has reached or exceeded a positive maximum. Returns `health` and `max_health`. |
@@ -1413,7 +1439,7 @@ client instance every 500 milliseconds. Legend changes arrive on self-look,
 so pending legend waits share at most one self-look request per client instance
 every two seconds, starting after two seconds. A shorter wait can still
 match an incoming update. A brief change between reads can go unseen.
-Neither `player_visible` nor `player_inspected` sends an inspection request.
+Neither `player_in_view` nor `player_profile_available` sends an inspection request.
 
 The default `timeout_ms` is 10,000 and the allowed range is 1 through 60,000.
 Up to 32 waits can run at once across the daemon. Additional waits return
@@ -1427,7 +1453,7 @@ Check `list_clients` and read a fresh snapshot before starting another wait.
 
 ## Capture a frame
 
-Call `capture_frame` with a tracked PID or a unique connected character name.
+Call `take_screenshot` with a tracked PID or a unique connected character name.
 
 | Arguments | Image source | Requirements |
 | --- | --- | --- |
@@ -1534,7 +1560,7 @@ test `buy_item` with an approved budget. Verify the inventory increase
 and gold decrease independently. If the merchant refreshes the list,
 verify that `get_shop_items` returns the new revision without reopening Buy.
 
-Compare `get_eligible_items` and `merchant_item_eligible` with the NPC's
+Compare `get_eligible_inventory_items` and `merchant_item_eligible` with the NPC's
 Sell, Fix Item and Deposit Item pickers. On Withdraw Item, compare
 `bank_item_available` with the reported quantity. Open both money services
 and compare `get_bank_prompt` with the displayed text before transferring
@@ -1571,7 +1597,7 @@ separate worker threads, including both output sizes.
 cargo test -p rpc-daemon consecutive_windows_frames_survive_worker_exit -- --ignored
 ```
 
-For live capture testing, use a non-sensitive title screen. Call `capture_frame`
+For live capture testing, use a non-sensitive title screen. Call `take_screenshot`
 repeatedly by PID, then move the pointer and check that the next image
 changes. Check a 640 by 480 PNG at both output scales, with no title bar or
 neighboring windows. Minimize the window and confirm an error, restore it

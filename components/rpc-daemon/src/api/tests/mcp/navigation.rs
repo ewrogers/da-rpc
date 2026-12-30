@@ -162,15 +162,15 @@ async fn malformed_navigation_arguments_send_no_requests() {
         ("walk_to_object", json!({"object_id":3,"distance":-1})),
         ("face_object", json!({"object_id":0})),
         (
-            "select_field_map",
+            "select_field_map_destination",
             json!({"revision":0,"destination_index":0}),
         ),
         (
-            "select_field_map",
+            "select_field_map_destination",
             json!({"revision":11,"destination_index":256}),
         ),
         (
-            "select_field_map",
+            "select_field_map_destination",
             json!({"revision":11,"destination_index":0,"checksum":42}),
         ),
         (
@@ -207,7 +207,7 @@ async fn selection_refreshes_the_panel_and_rejects_invalid_or_repeated_choices()
     let fresh = Some(SnapshotFreshness::Fresh);
     routed(
         game_snapshot(),
-        "select_field_map",
+        "select_field_map_destination",
         args.clone(),
         fresh,
         Some(CommandKind::SelectFieldMapDestination(
@@ -238,7 +238,7 @@ async fn selection_refreshes_the_panel_and_rejects_invalid_or_repeated_choices()
         (closed, args.clone(), "field_map_unavailable"),
         (submitted, args, "field_map_selection_submitted"),
     ] {
-        let reply = routed(snapshot, "select_field_map", args, fresh, None).await;
+        let reply = routed(snapshot, "select_field_map_destination", args, fresh, None).await;
         assert_eq!(reply["error"]["code"], code, "{reply}");
     }
 }

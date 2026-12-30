@@ -198,6 +198,19 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     let list = rpc(&app, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 83);
+    for old in [
+        "interact",
+        "dismiss_dialog",
+        "select_field_map",
+        "look_at",
+        "get_eligible_items",
+        "capture_frame",
+        "respond_dialog",
+        "respond_group_invite",
+        "respond_exchange",
+    ] {
+        assert!(tools.iter().all(|t| t["name"] != old), "{old}");
+    }
     let find = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
     for name in [
         "get_shop_items",
@@ -207,7 +220,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "get_map_exits",
         "get_waypoints",
         "get_travel_status",
-        "get_eligible_items",
+        "get_eligible_inventory_items",
         "get_repair_quote",
         "get_sell_quote",
         "get_slot_layout",
@@ -226,9 +239,9 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(find(name)["annotations"]["readOnlyHint"], true);
     }
     for name in [
-        "interact",
-        "respond_dialog",
-        "dismiss_dialog",
+        "talk_to_npc",
+        "respond_to_dialog",
+        "dismiss_message_dialog",
         "swap_items",
         "swap_skills",
         "swap_spells",
@@ -237,18 +250,18 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         "pickup_item",
         "use_skill",
         "cast_spell",
-        "look_at",
+        "look_at_tile",
         "walk_step",
         "face_object",
         "walk_to_object",
-        "select_field_map",
+        "select_field_map_destination",
         "set_group_open",
         "invite_to_group",
-        "respond_group_invite",
+        "respond_to_group_invite",
         "leave_group",
         "start_exchange",
         "add_to_exchange",
-        "respond_exchange",
+        "respond_to_exchange",
         "send_message",
         "emote",
         "open_bulletin",
@@ -359,7 +372,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(schema["properties"]["amount"]["minimum"], 1);
         assert!(schema["properties"]["npc"].is_object());
     }
-    let picker = &find("get_eligible_items")["inputSchema"]["properties"];
+    let picker = &find("get_eligible_inventory_items")["inputSchema"]["properties"];
     assert_eq!(picker["slot"]["maximum"], 59);
     assert_eq!(picker["name"]["minLength"], 1);
     let buy = find("buy_item");
@@ -375,7 +388,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(page["count"]["default"], 20);
         assert_eq!(page["count"]["maximum"], 100);
     }
-    let respond = &find("respond_dialog")["inputSchema"];
+    let respond = &find("respond_to_dialog")["inputSchema"];
     assert_eq!(respond["oneOf"].as_array().unwrap().len(), 5);
     let select = respond["oneOf"]
         .as_array()
@@ -387,7 +400,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(respond["unevaluatedProperties"], false);
     assert_eq!(respond["properties"]["revision"]["minimum"], 1);
     assert_eq!(
-        find("dismiss_dialog")["inputSchema"]["additionalProperties"],
+        find("dismiss_message_dialog")["inputSchema"]["additionalProperties"],
         false
     );
     let nearby = &find("get_nearby_objects")["inputSchema"];
@@ -429,6 +442,21 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     let wait = &find("wait_for")["inputSchema"];
     assert_eq!(wait["oneOf"].as_array().unwrap().len(), 81);
+    for old in [
+        "emoted",
+        "pickup_failed",
+        "player_visible",
+        "player_inspected",
+    ] {
+        assert!(
+            wait["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|schema| schema["properties"]["condition"]["const"] != old),
+            "{old}"
+        );
+    }
     let condition = |name: &str| {
         wait["oneOf"]
             .as_array()
@@ -455,7 +483,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(input["properties"]["object_id"]["minimum"], 1);
     }
     assert_eq!(
-        find("select_field_map")["inputSchema"]["properties"]["revision"]["minimum"],
+        find("select_field_map_destination")["inputSchema"]["properties"]["revision"]["minimum"],
         1
     );
     assert_eq!(wait["if"]["properties"]["panel"]["const"], "inventory");
@@ -492,11 +520,11 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     for name in [
         "ground_item_appeared",
         "ground_item_disappeared",
-        "pickup_failed",
+        "pickup_carry_limit_reached",
     ] {
         let filter = condition(name);
         assert_eq!(filter["dependentRequired"], json!({"x":["y"], "y":["x"]}));
-        if name != "pickup_failed" {
+        if name != "pickup_carry_limit_reached" {
             for key in ["object_id", "sprite", "dye_color"] {
                 assert!(filter["properties"][key].is_object());
             }
@@ -546,7 +574,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     let invite = &find("invite_to_group")["inputSchema"]["properties"]["target"];
     assert_eq!(invite["anyOf"][0]["maxLength"], 28);
     assert_eq!(invite["anyOf"][1]["minimum"], 1);
-    let answer = &find("respond_group_invite")["inputSchema"]["properties"];
+    let answer = &find("respond_to_group_invite")["inputSchema"]["properties"];
     assert_eq!(answer["invitation_id"]["minimum"], 1);
     assert_eq!(answer["action"]["enum"], json!(["accept", "decline"]));
     let leave = find("leave_group");
@@ -578,14 +606,14 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
             matches!(name, "exchange_offer_changed" | "exchange_accepted")
         );
     }
-    for name in ["start_exchange", "add_to_exchange", "respond_exchange"] {
+    for name in ["start_exchange", "add_to_exchange", "respond_to_exchange"] {
         assert_eq!(find(name)["annotations"]["destructiveHint"], true);
     }
     let offer = &find("start_exchange")["inputSchema"]["properties"]["offer"]["anyOf"];
     assert_eq!(offer[0]["properties"]["quantity"]["default"], 1, "{offer}");
     assert_eq!(offer[0]["properties"]["quantity"]["maximum"], 255);
     assert_eq!(offer[1]["properties"]["gold"]["minimum"], 1);
-    let answers = &find("respond_exchange")["inputSchema"]["oneOf"];
+    let answers = &find("respond_to_exchange")["inputSchema"]["oneOf"];
     let reviewed = &answers[0]["properties"]["expected"];
     assert_eq!(
         reviewed["properties"]["local"]["properties"]["items"]["maxItems"], 8,
@@ -650,7 +678,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         2
     );
     assert_eq!(
-        condition("emoted")["not"]["required"],
+        condition("emote_requested")["not"]["required"],
         json!(["code", "name"])
     );
     for name in ["player_online", "player_offline", "player_status_changed"] {
@@ -684,7 +712,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     assert_eq!(input["properties"]["recipient"]["maxLength"], 15);
     assert_eq!(input["if"]["properties"]["channel"]["const"], "whisper");
     assert_eq!(input["then"]["required"], json!(["recipient"]));
-    for name in ["player_visible", "player_inspected"] {
+    for name in ["player_in_view", "player_profile_available"] {
         let query = condition(name);
         assert_eq!(query["properties"]["include_hidden"]["default"], true);
         assert!(
@@ -702,7 +730,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
         assert_eq!(condition(name)["properties"]["tag"]["maxLength"], 255);
     }
     assert_eq!(
-        find("look_at")["inputSchema"]["dependentRequired"]["x"],
+        find("look_at_tile")["inputSchema"]["dependentRequired"]["x"],
         json!(["y"])
     );
     for name in ["durability_increased", "durability_full"] {
@@ -777,12 +805,12 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
     );
     assert_eq!(wait["properties"]["timeout_ms"]["maximum"], 60_000);
     assert_eq!(wait["properties"]["timeout_ms"]["default"], 10_000);
-    assert_eq!(find("capture_frame")["annotations"]["readOnlyHint"], true);
+    assert_eq!(find("take_screenshot")["annotations"]["readOnlyHint"], true);
     assert_eq!(
-        find("capture_frame")["inputSchema"]["required"],
+        find("take_screenshot")["inputSchema"]["required"],
         json!(["client"])
     );
-    let cursor = &find("capture_frame")["inputSchema"]["properties"]["include_cursor"];
+    let cursor = &find("take_screenshot")["inputSchema"]["properties"]["include_cursor"];
     assert_eq!(cursor["type"], "boolean");
     assert_eq!(cursor["default"], true);
     assert_eq!(find("get_character")["annotations"]["readOnlyHint"], true);
@@ -800,7 +828,7 @@ async fn negotiates_mcp_and_advertises_typed_tools() {
 #[tokio::test]
 async fn capture_only_accepts_tracked_client_selectors() {
     let app = enabled(empty_state());
-    let result = call(&app, "capture_frame", json!({"client":"42"})).await;
+    let result = call(&app, "take_screenshot", json!({"client":"42"})).await;
     assert_eq!(result["isError"], true);
     assert_eq!(
         result["structuredContent"]["error"]["code"],
@@ -810,7 +838,7 @@ async fn capture_only_accepts_tracked_client_selectors() {
         &app,
         "tools/call",
         json!({
-            "name": "capture_frame", "arguments": {"client":"42", "hwnd":1}
+            "name": "take_screenshot", "arguments": {"client":"42", "hwnd":1}
         }),
     )
     .await;
@@ -823,7 +851,7 @@ async fn cursor_free_requires_a_connection_and_does_not_fall_back_to_window_capt
     let app = enabled(state);
     let result = call(
         &app,
-        "capture_frame",
+        "take_screenshot",
         json!({"client":"42", "include_cursor":false}),
     )
     .await;
@@ -836,7 +864,7 @@ async fn cursor_free_requires_a_connection_and_does_not_fall_back_to_window_capt
         &app,
         "tools/call",
         json!({
-            "name": "capture_frame", "arguments": {"client":"42", "include_cursor":"false"}
+            "name": "take_screenshot", "arguments": {"client":"42", "include_cursor":"false"}
         }),
     )
     .await;
@@ -874,7 +902,7 @@ async fn cursor_free_scene_pipe_to_mcp_png() {
     .unwrap();
     let result = call(
         &app,
-        "capture_frame",
+        "take_screenshot",
         json!({"client":pid.to_string(), "include_cursor":false}),
     )
     .await;
@@ -1078,4 +1106,58 @@ fn loopback_server_survives_a_dropped_request_and_shuts_down() {
         "{reply}"
     );
     worker.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn legacy_tool_names_use_the_current_validation_and_handlers() {
+    let app = enabled(empty_state());
+    for (old, new, args) in [
+        ("interact", "talk_to_npc", json!({"target":3})),
+        (
+            "dismiss_dialog",
+            "dismiss_message_dialog",
+            json!({"revision":1,"id":1}),
+        ),
+        (
+            "select_field_map",
+            "select_field_map_destination",
+            json!({"revision":1,"destination_index":0}),
+        ),
+        ("look_at", "look_at_tile", json!({})),
+        (
+            "get_eligible_items",
+            "get_eligible_inventory_items",
+            json!({}),
+        ),
+        ("capture_frame", "take_screenshot", json!({})),
+        (
+            "respond_dialog",
+            "respond_to_dialog",
+            json!({"revision":1,"action":"close"}),
+        ),
+        (
+            "respond_group_invite",
+            "respond_to_group_invite",
+            json!({"invitation_id":1,"action":"decline"}),
+        ),
+        (
+            "respond_exchange",
+            "respond_to_exchange",
+            json!({"exchange_id":1,"partner":"Aster","action":"cancel"}),
+        ),
+    ] {
+        let mut args = args;
+        args["client"] = json!("42");
+        let expected = call(&app, new, args.clone()).await;
+        assert_eq!(expected["isError"], true, "{new}");
+        assert_eq!(call(&app, old, args).await, expected, "{old}");
+    }
+    routed(
+        game_snapshot(),
+        "interact",
+        json!({"client":"42","target":3}),
+        None,
+        Some(CommandKind::Interact(3.try_into().unwrap())),
+    )
+    .await;
 }

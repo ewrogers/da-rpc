@@ -26,7 +26,7 @@ async fn exchange_round_trips_the_reviewed_offers_including_a_prior_acceptance()
     );
     routed(
         snapshot,
-        "respond_exchange",
+        "respond_to_exchange",
         json!({"client":"silo","action":"accept","expected":expected}),
         Some(SnapshotFreshness::Fresh),
         Some(CommandKind::Exchange(ExchangeCommand::Accept)),
@@ -83,7 +83,7 @@ async fn opens_for_a_player_and_routes_one_typed_offer_or_cancellation() {
     accepted.exchange.as_mut().unwrap().local.accepted = true;
     routed(
         accepted,
-        "respond_exchange",
+        "respond_to_exchange",
         json!({"client":"42","exchange_id":1234,"partner":"ZiLo","action":"cancel"}),
         Some(SnapshotFreshness::Fresh),
         Some(CommandKind::Exchange(ExchangeCommand::Cancel)),
@@ -176,7 +176,7 @@ async fn rejects_uncertain_targets_invalid_offers_and_mixed_arguments_before_dis
         json!({"action":"cancel","exchange_id":1234,"partner":"wrong"}),
         json!({"action":"cancel","exchange_id":777,"partner":"ZiLo"}),
     ] {
-        rejected(exchange_snapshot(), "respond_exchange", args).await;
+        rejected(exchange_snapshot(), "respond_to_exchange", args).await;
     }
 }
 
@@ -208,7 +208,7 @@ async fn refuses_frozen_full_or_replaced_offers() {
             let expected = read(snapshot.clone()).await;
             rejected(
                 snapshot.clone(),
-                "respond_exchange",
+                "respond_to_exchange",
                 json!({"action":"accept","expected":expected}),
             )
             .await;
@@ -249,7 +249,7 @@ async fn rejects_edits_to_any_part_of_the_reviewed_exchange() {
         *stale.pointer_mut(pointer).unwrap() = different;
         rejected(
             exchange_snapshot(),
-            "respond_exchange",
+            "respond_to_exchange",
             json!({"action":"accept","expected":stale}),
         )
         .await;
@@ -258,7 +258,7 @@ async fn rejects_edits_to_any_part_of_the_reviewed_exchange() {
     unknown["local"]["items"][0]["extra"] = json!(0);
     rejected(
         exchange_snapshot(),
-        "respond_exchange",
+        "respond_to_exchange",
         json!({"action":"accept","expected":unknown}),
     )
     .await;
@@ -295,7 +295,7 @@ async fn a_changed_character_partner_offer_or_stack_during_the_fresh_check_block
         changed_during_check(
             exchange_snapshot(),
             current,
-            "respond_exchange",
+            "respond_to_exchange",
             accept.clone(),
         )
         .await;
@@ -337,7 +337,7 @@ async fn concurrent_exchange_submissions_fail_closed() {
     let app = enabled(state.clone());
     let response = call(
         &app,
-        "respond_exchange",
+        "respond_to_exchange",
         json!({"client":"42","action":"cancel","exchange_id":1234,"partner":"ZiLo"}),
     )
     .await;

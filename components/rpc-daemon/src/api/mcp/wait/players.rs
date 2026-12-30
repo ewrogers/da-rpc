@@ -65,12 +65,14 @@ impl PlayerFilter {
             is_hidden: *is_hidden,
         };
         if require_profile {
-            return Ok(profile.as_ref().map(|profile| Outcome::PlayerInspected {
-                player: player(),
-                inspected_tick_ms: profile.inspected_tick_ms,
-            }));
+            return Ok(profile
+                .as_ref()
+                .map(|profile| Outcome::PlayerProfileAvailable {
+                    player: player(),
+                    inspected_tick_ms: profile.inspected_tick_ms,
+                }));
         }
-        Ok(Some(Outcome::PlayerVisible { player: player() }))
+        Ok(Some(Outcome::PlayerInView { player: player() }))
     }
 }
 

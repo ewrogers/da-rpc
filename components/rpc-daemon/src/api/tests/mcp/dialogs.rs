@@ -6,7 +6,7 @@ async fn interact_resolves_only_visible_mundanes_by_name_or_numeric_id() {
     for target in [json!("iNNkeeper"), json!(3)] {
         routed(
             game_snapshot(),
-            "interact",
+            "talk_to_npc",
             json!({"client":"silo","target":target}),
             None,
             Some(CommandKind::Interact(3.try_into().unwrap())),
@@ -15,7 +15,7 @@ async fn interact_resolves_only_visible_mundanes_by_name_or_numeric_id() {
     }
     let app = enabled(state());
     for target in [json!(1), json!(2), json!(4), json!("Missing")] {
-        let reply = call(&app, "interact", json!({"client":"42","target":target})).await;
+        let reply = call(&app, "talk_to_npc", json!({"client":"42","target":target})).await;
         assert_eq!(
             reply["structuredContent"]["error"]["code"],
             "invalid_dialog_action"
@@ -78,7 +78,7 @@ async fn respond_routes_choices_navigation_text_and_original_item_indexes() {
         args["revision"] = json!(7);
         routed(
             snapshot,
-            "respond_dialog",
+            "respond_to_dialog",
             args,
             None,
             Some(CommandKind::Dialog(DialogCommand {
@@ -149,7 +149,7 @@ async fn invalid_dialog_actions_never_reach_the_client() {
         }
         let reply = call(
             &enabled(state_with_snapshot(snapshot)),
-            "respond_dialog",
+            "respond_to_dialog",
             args,
         )
         .await;
@@ -177,7 +177,7 @@ async fn rejects_missing_or_mixed_response_fields_before_submitting() {
         let reply = rpc(
             &app,
             "tools/call",
-            json!({"name":"respond_dialog","arguments":arguments}),
+            json!({"name":"respond_to_dialog","arguments":arguments}),
         )
         .await;
         assert!(
@@ -215,7 +215,7 @@ async fn message_dialogs_read_recent_state_and_recheck_fresh_state_before_dismis
     ] {
         let data = routed(
             snapshot.clone(),
-            "dismiss_dialog",
+            "dismiss_message_dialog",
             json!({"client":"42","revision":revision,"id":id}),
             Some(SnapshotFreshness::Fresh),
             None,
@@ -225,7 +225,7 @@ async fn message_dialogs_read_recent_state_and_recheck_fresh_state_before_dismis
     }
     routed(
         snapshot,
-        "dismiss_dialog",
+        "dismiss_message_dialog",
         json!({"client":"42","revision":12,"id":5}),
         Some(SnapshotFreshness::Fresh),
         Some(CommandKind::DismissMessageDialog(MessageDialogCommand {

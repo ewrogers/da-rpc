@@ -108,10 +108,10 @@ async fn bad_feedback_filters_and_partial_coordinates_are_rejected() {
             "wait_for",
             json!({"condition":"message_received","contains":"a".repeat(257)}),
         ),
-        ("look_at", json!({"x":0})),
-        ("look_at", json!({"y":0})),
-        ("look_at", json!({"x":-1,"y":0})),
-        ("look_at", json!({"x":0,"y":80})),
+        ("look_at_tile", json!({"x":0})),
+        ("look_at_tile", json!({"y":0})),
+        ("look_at_tile", json!({"x":-1,"y":0})),
+        ("look_at_tile", json!({"x":0,"y":80})),
     ] {
         args["client"] = json!("42");
         let reply = rpc(&app, "tools/call", json!({"name":name,"arguments":args})).await;
@@ -130,7 +130,7 @@ async fn look_with_reply(args: Value, target: LookTarget, change: ConnectionEven
     let state = ApiState::new(registry.snapshot(), Arc::new(FakeLifecycle), events)
         .with_command_sender(sender);
     let app = enabled(state.clone());
-    let (reply, ()) = tokio::join!(call(&app, "look_at", args), async {
+    let (reply, ()) = tokio::join!(call(&app, "look_at_tile", args), async {
         let request = tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 if let Ok(request) = receiver.try_recv() {

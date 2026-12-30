@@ -101,6 +101,8 @@ Observation fields match the corresponding [web API](web-api.md) models.
 | [`get_patrol_status`, `pause_patrol`](#patrol-a-single-map) | Inspect, pause or resume a patrol |
 | [`follow_object`, `get_follow_status`](#find-and-follow-an-object) | Maintain a distance on one map and inspect the session |
 | [`walk_to_object`, `face_object`](#move-and-face-an-object) | Approach or face a visible object by ID |
+| [`record_route`, `save_route`](#record-and-save-a-route) | Record observed steps or save an explicit path under a local name |
+| [`get_routes`, `delete_route`](#record-and-save-a-route) | List, inspect or remove saved walking routes |
 | [`walk_route`](#walk-an-exact-route) | Follow an ordered sequence of tiles on one map |
 | [`get_reachable_maps`, `delete_map_exit`](#review-saved-routes) | List connected destinations or remove one reviewed gateway direction |
 | [`record_map_exit`, `get_map_exits`](#record-a-gateway) | Test one adjacent crossing, confirm a permanent gateway or list saved exits |
@@ -476,6 +478,73 @@ Confirm the walk has finished before turning, since a turn can interrupt it.
 A target on your own tile gives `same_tile`. Both actions require known
 positions for the character and object in the same observation.
 
+## Record and save a route
+
+Stand still and call `record_route` to begin. The current tile becomes the
+first tile. Keep the returned `recording_id`.
+
+```json
+{"client":"42","action":"start"}
+```
+
+Walk the route, then stand still and call `record_route` again. Replace
+123 with the ID from the first call.
+
+```json
+{"client":"42","action":"stop","recording_id":123}
+```
+
+Recording observes movement from the selected client, including commanded
+walks. It sends no movement commands. Only one recording per client can run
+at a time. Stopping requests a fresh snapshot to check the final position.
+Inspect the returned `state`, `tiles` and optional `reason`. A stopped
+recording stays in recent daemon memory until it expires from history or
+the daemon restarts. To persist it, call `save_route`.
+
+```json
+{"client":"42","name":"Market lane","recording_id":123}
+```
+
+Alternatively, supply a map ID and tiles to `save_route`. The map must be
+current, but you can define the path away from your character.
+
+```json
+{"client":"42","name":"East path","map_id":3001,"tiles":[{"x":11,"y":22},{"x":12,"y":22}]}
+```
+
+A saved route contains 2 to 256 distinct tiles on one map, including its
+origin. Each step moves one tile north, south, east or west. To retrace the
+same path, save the outward journey and use a reverse patrol.
+
+Recording ends as `interrupted` on a map transition, position jump,
+backtracking onto a previous tile, position correction, lost observation,
+unexplained snapshot movement, exceeding the tile limit or reaching 30
+minutes. Interrupted recordings cannot be saved by ID. These checks cannot
+distinguish an adjacent teleport from an identical ordinary position update.
+Recording never creates map exits.
+
+Use `get_routes` with `client` to list names, map IDs, endpoints and step
+counts. Filter with `map_id` or pass an exact `name` to include tiles.
+Use `delete_route` with `client` and `name` to remove one route. Running
+patrols retain their resolved tiles.
+
+The library holds up to 128 routes in `%LOCALAPPDATA%\daRPC\routes.json`.
+Names use 1 to 64 UTF-8 bytes without control characters or surrounding
+whitespace. They are unique across maps ignoring ASCII case. Saving a
+different path under an existing name returns `route_conflict`.
+
+Use a saved name with `walk_route`, `plan_patrol` or `start_patrol`.
+
+```json
+{"client":"42","route":"Market lane"}
+```
+
+For `walk_route`, replace both `map_id` and `tiles` with `route`. Stand at
+the first tile. For patrols, replace `stops` with `route` and optionally
+supply `mode` and `max_laps`. Each saved tile becomes a stop without a
+dwell. Patrols can plan a path to the origin and around obstructions.
+Preview the patrol first. Saving does not check terrain or current occupancy.
+
 ## Patrol a single map
 
 Use the same arguments with `plan_patrol` and `start_patrol`. This example
@@ -494,7 +563,7 @@ the waypoint. It makes two round trips.
 }
 ```
 
-Supply 1 to 32 stops on the current map. Each takes exactly one saved
+For an explicit list, supply 1 to 32 stops on the current map. Each takes exactly one saved
 waypoint name or zero-based tile and an optional dwell of 0 to 60000 ms.
 Names resolve when the request runs. Editing a waypoint later leaves a
 running patrol unchanged.
@@ -1676,6 +1745,11 @@ already have advanced.
 | `object_disappeared` | With `object_id`, matches when the ID is absent from a known view, including immediately. Omit it to detect a previously visible ID leaving view. Returns `object_id`. An unavailable view cannot confirm absence. |
 | `object_moved` | Required `object_id`. The same observed object changes tiles on the starting map. Returns `previous` and `current` coordinates. |
 | `object_out_of_range` | Required `object_id`, optional `distance` (default 1). Matches immediately or when visible separation exceeds that distance. Disappearance does not count. |
+| `route_recording_started` | Recording began at the initial tile. |
+| `route_recording_stopped` | Recording ended normally. Includes the observed tiles. |
+| `route_recording_interrupted` | Recording ended without a usable path. Inspect `reason`. |
+| `route_saved` | A successful local save, optionally filtered by exact `name` ignoring ASCII case. |
+| `route_deleted` | A local deletion, optionally filtered by exact `name` ignoring ASCII case. |
 | `patrol_started` | The daemon accepted the patrol. |
 | `patrol_waypoint_reached` | Reached a tile or named stop before dwelling. Optionally filter by one-based `waypoint_index` and `lap`. |
 | `patrol_lap_completed` | Finished the last dwell of a lap. Optionally filter by one-based `lap`. |
@@ -1738,6 +1812,12 @@ Client events have no replay. Use a PID before login. Each wait stays with
 the selected process and DLL instance, even when selected by name.
 
 The four follow waits return the matching [follow status](#find-and-follow-an-object).
+For [recording waits](#record-and-save-a-route), pass `recording_id` to
+include a recent event. For saves and deletions use the returned `change_id`.
+Without the ID, the wait matches the next event. The last 256 recording
+and library events share a history across clients until restart. Waits
+match only the selected client instance.
+
 For patrol waits, omit `patrol_id` for the next matching event or supply it
 to include the latest matching milestone. The daemon retains the last 256
 patrol events across clients until restart. Use `get_patrol_status` for

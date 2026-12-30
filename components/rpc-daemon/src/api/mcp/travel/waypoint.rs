@@ -43,7 +43,7 @@ pub(in crate::api::mcp) struct Waypoints {
     pub(super) waypoints: Vec<Waypoint>,
 }
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len()) && name == name.trim() && !name.chars().any(char::is_control)
 }
 

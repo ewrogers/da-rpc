@@ -42,6 +42,12 @@ pub(super) async fn run(
     condition: &Condition,
 ) -> Result<(EventObservation, Outcome), ApiError> {
     let id = match condition {
+        Condition::RouteRecordingStarted { recording_id }
+        | Condition::RouteRecordingStopped { recording_id }
+        | Condition::RouteRecordingInterrupted { recording_id } => *recording_id,
+        Condition::RouteSaved { change_id, .. } | Condition::RouteDeleted { change_id, .. } => {
+            *change_id
+        }
         Condition::PatrolStarted { patrol_id, .. }
         | Condition::PatrolWaypointReached { patrol_id, .. }
         | Condition::PatrolLapCompleted { patrol_id, .. }
@@ -66,6 +72,41 @@ pub(super) async fn run(
             return false;
         }
         let actual = match (condition, &report.notice) {
+            (Condition::RouteRecordingStarted { .. }, Notice::Recording(r))
+                if r.state == "started" =>
+            {
+                r.recording_id
+            }
+            (Condition::RouteRecordingStopped { .. }, Notice::Recording(r))
+                if r.state == "stopped" =>
+            {
+                r.recording_id
+            }
+            (Condition::RouteRecordingInterrupted { .. }, Notice::Recording(r))
+                if r.state == "interrupted" =>
+            {
+                r.recording_id
+            }
+            (Condition::RouteSaved { name, .. }, Notice::Route(r))
+                if r.action == "saved"
+                    && name.as_ref().is_none_or(|n| r.name.eq_ignore_ascii_case(n)) =>
+            {
+                r.change_id
+            }
+            (Condition::RouteDeleted { name, .. }, Notice::Route(r))
+                if r.action == "deleted"
+                    && name.as_ref().is_none_or(|n| r.name.eq_ignore_ascii_case(n)) =>
+            {
+                r.change_id
+            }
+            (
+                Condition::RouteRecordingStarted { .. }
+                | Condition::RouteRecordingStopped { .. }
+                | Condition::RouteRecordingInterrupted { .. }
+                | Condition::RouteSaved { .. }
+                | Condition::RouteDeleted { .. },
+                _,
+            ) => return false,
             (Condition::PatrolStarted { .. }, Notice::Patrol(s)) if s.state == "started" => {
                 s.patrol_id
             }
@@ -157,6 +198,19 @@ pub(super) async fn run(
             continue;
         }
         let outcome = match report.notice {
+            Notice::Recording(r) => match condition {
+                Condition::RouteRecordingStarted { .. } => Outcome::RouteRecordingStarted(r),
+                Condition::RouteRecordingStopped { .. } => Outcome::RouteRecordingStopped(r),
+                Condition::RouteRecordingInterrupted { .. } => {
+                    Outcome::RouteRecordingInterrupted(r)
+                }
+                _ => continue,
+            },
+            Notice::Route(r) => match condition {
+                Condition::RouteSaved { .. } => Outcome::RouteSaved(r),
+                Condition::RouteDeleted { .. } => Outcome::RouteDeleted(r),
+                _ => continue,
+            },
             Notice::Patrol(s) => match condition {
                 Condition::PatrolStarted { .. } => Outcome::PatrolStarted(s),
                 Condition::PatrolWaypointReached { .. } => Outcome::PatrolWaypointReached(s),

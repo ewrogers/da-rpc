@@ -34,11 +34,14 @@ struct Stop {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("oneOf" = [{"required":["route"]},{"required":["stops"]}]))]
 pub(in crate::api::mcp) struct Route {
+    /// Use a saved route by name instead of stops. Each saved tile becomes a stop.
+    route: Option<String>,
     client: String,
     /// Each stop has either tile {x,y} or waypoint, and optional dwell_ms.
     #[schemars(length(min = 1, max = 32))]
-    stops: Vec<Stop>,
+    stops: Option<Vec<Stop>>,
     /// Defaults to once. Reverse counts a round trip as one lap.
     #[serde(default)]
     mode: Mode,
@@ -161,15 +164,31 @@ async fn prepare(
 ) -> Result<Plan, ApiError> {
     let pid = id.pid;
     let here = position(pid, s)?;
-    let n = q.stops.len();
+    let stops = match (q.route, q.stops) {
+        (Some(name), None) => {
+            let saved = super::routes::resolve(server, pid, &name).await?;
+            if saved.map_id != here.map_id {
+                return Err(invalid(pid, "Saved route belongs to another map"));
+            }
+            saved
+                .tiles
+                .into_iter()
+                .map(|tile| Stop {
+                    tile: Some(tile),
+                    waypoint: None,
+                    dwell_ms: 0,
+                })
+                .collect()
+        }
+        (None, Some(stops)) if (1..=32).contains(&stops.len()) => stops,
+        _ => return Err(invalid(pid, "Supply a saved route or 1-32 stops")),
+    };
+    let n = stops.len();
     let mut limit = q.max_laps.map(NonZeroU64::get);
-    if !(1..=32).contains(&n)
-        || (q.mode != Mode::Once && n < 2)
-        || (q.mode == Mode::Once && limit.is_some_and(|l| l > 1))
-    {
+    if (q.mode != Mode::Once && n < 2) || (q.mode == Mode::Once && limit.is_some_and(|l| l > 1)) {
         return Err(invalid(
             pid,
-            "Use 1-32 stops, at least two for repeat modes and one lap for once",
+            "Use at least two stops for repeat modes and one lap for once",
         ));
     }
     if q.mode == Mode::Once {
@@ -181,7 +200,7 @@ async fn prepare(
         .as_ref()
         .and_then(|c| c.location.as_ref())
         .ok_or_else(|| invalid(pid, "Missing map"))?;
-    for (i, stop) in q.stops.into_iter().enumerate() {
+    for (i, stop) in stops.into_iter().enumerate() {
         let target = match (stop.tile, stop.waypoint) {
             (Some(t), None) => Position {
                 map_id: here.map_id,

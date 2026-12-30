@@ -51,7 +51,7 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    num::{NonZeroU8, NonZeroU32, NonZeroU64},
+    num::{NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64},
     sync::Arc,
     time::Duration,
 };
@@ -316,12 +316,28 @@ enum Condition {
         #[serde(default = "navigation::adjacent")]
         distance: u8,
     },
+    /// Recording started. Supply recording_id for replay.
+    RouteRecordingStarted { recording_id: Option<NonZeroU64> },
+    /// Recording stopped normally.
+    RouteRecordingStopped { recording_id: Option<NonZeroU64> },
+    /// Recording ended with a discontinuity or observation failure.
+    RouteRecordingInterrupted { recording_id: Option<NonZeroU64> },
+    /// Saved locally. Supply change_id for replay and name for exact matching.
+    RouteSaved {
+        change_id: Option<NonZeroU64>,
+        name: Option<String>,
+    },
+    /// Deleted locally. Supply change_id for replay and name for exact matching.
+    RouteDeleted {
+        change_id: Option<NonZeroU64>,
+        name: Option<String>,
+    },
     /// Patrol accepted. Supply patrol_id for replay.
     PatrolStarted { patrol_id: Option<NonZeroU64> },
     /// Reached a stop before dwelling. Optional waypoint_index and lap start at one.
     PatrolWaypointReached {
         patrol_id: Option<NonZeroU64>,
-        waypoint_index: Option<NonZeroU8>,
+        waypoint_index: Option<NonZeroU16>,
         lap: Option<NonZeroU64>,
     },
     /// Finished a lap, optionally by one-based lap number.
@@ -648,6 +664,11 @@ enum Outcome {
         object_id: u32,
         distance: u32,
     },
+    RouteRecordingStarted(super::travel::routes::Recording),
+    RouteRecordingStopped(super::travel::routes::Recording),
+    RouteRecordingInterrupted(super::travel::routes::Recording),
+    RouteSaved(super::travel::routes::Change),
+    RouteDeleted(super::travel::routes::Change),
     PatrolStarted(super::travel::patrol::Status),
     PatrolWaypointReached(super::travel::patrol::Status),
     PatrolLapCompleted(super::travel::patrol::Status),
@@ -1300,6 +1321,11 @@ impl Condition {
             | Self::WalkingRouteChanged { .. }
             | Self::WalkingStopped { .. }
             | Self::WalkingObstructed { .. }
+            | Self::RouteRecordingStarted { .. }
+            | Self::RouteRecordingStopped { .. }
+            | Self::RouteRecordingInterrupted { .. }
+            | Self::RouteSaved { .. }
+            | Self::RouteDeleted { .. }
             | Self::PatrolStarted { .. }
             | Self::PatrolWaypointReached { .. }
             | Self::PatrolLapCompleted { .. }

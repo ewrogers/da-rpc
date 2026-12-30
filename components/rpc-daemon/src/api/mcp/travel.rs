@@ -4,6 +4,7 @@ pub(super) mod follow;
 mod graph;
 pub(super) mod patrol;
 pub(super) mod progress;
+pub(super) mod routes;
 mod storage;
 pub(super) mod terrain;
 pub(super) mod tile;
@@ -216,6 +217,8 @@ pub(super) struct Recorded {
 
 #[derive(Clone, Debug)]
 pub(super) enum Notice {
+    Route(routes::Change),
+    Recording(routes::Recording),
     Patrol(patrol::Status),
     Follow(follow::Status),
     Recorded(Recorded),
@@ -250,6 +253,8 @@ struct Active {
 
 #[derive(Default)]
 struct Sessions {
+    recorders: BTreeMap<ClientIdentity, routes::Recorder>,
+    route_events: VecDeque<Report>,
     patrols: VecDeque<Report>,
     follows: VecDeque<Report>,
     next: u64,
@@ -262,6 +267,7 @@ struct Sessions {
 pub(super) struct Travel {
     store: storage::Store<graph::Graph>,
     waypoints: storage::Store<waypoint::Waypoints>,
+    routes: storage::Store<routes::Library>,
     sessions: Arc<Mutex<Sessions>>,
     reports: broadcast::Sender<Report>,
 }
@@ -271,6 +277,7 @@ impl Default for Travel {
         Self {
             store: storage::Store::default(),
             waypoints: storage::Store::default(),
+            routes: storage::Store::default(),
             sessions: Arc::new(Mutex::new(Sessions {
                 next: chrono::Utc::now().timestamp_micros().unsigned_abs(),
                 ..Sessions::default()
@@ -413,6 +420,7 @@ impl Travel {
         let recent = active
             .chain(finished)
             .chain(started)
+            .chain(sessions.route_events.iter().rev())
             .chain(sessions.patrols.iter().rev())
             .chain(sessions.follows.iter().rev())
             .find(|r| matches(r))
@@ -493,26 +501,52 @@ pub(super) async fn reachable(server: &Server, args: MapQuery) -> Result<Reachab
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("oneOf" = [{"required":["route"]},{"required":["map_id","tiles"]}]))]
 pub(super) struct WalkRoute {
     client: String,
-    /// Current map ID.
-    map_id: u16,
+    /// Saved route name instead of map_id and tiles.
+    route: Option<String>,
+    map_id: Option<u16>,
     /// Start at the current tile. Each following tile must be a unique cardinal neighbor.
     #[schemars(length(min=1,max=darpc_protocol::MAX_WALK_ROUTE_TILES))]
-    tiles: Vec<Destination>,
+    tiles: Option<Vec<Destination>>,
 }
 
 pub(super) async fn walk_route(
     server: &Server,
     args: WalkRoute,
 ) -> Result<super::CommandStatus, ApiError> {
-    let (_, identity, current) = commands::action_client(&server.state, &args.client)?;
+    let (_, identity, initial) = commands::action_client(&server.state, &args.client)?;
     // Hold the same slot as trips and probes until route submission finishes.
     let (_, _permit) = server.travel.reserve(identity, None)?;
-    let route = movement::RouteOptions {
-        map_id: args.map_id.into(),
-        tiles: args.tiles,
+    let named = args.route.is_some();
+    let route = match (args.route, args.map_id, args.tiles) {
+        (Some(name), None, None) => {
+            let saved = routes::resolve(server, identity.pid, &name).await?;
+            movement::RouteOptions {
+                map_id: saved.map_id,
+                tiles: saved.tiles,
+            }
+        }
+        (None, Some(map), Some(tiles)) => movement::RouteOptions {
+            map_id: map.into(),
+            tiles,
+        },
+        _ => {
+            return Err(invalid(
+                identity.pid,
+                "Supply route or both map_id and tiles",
+            ));
+        }
     };
+    let current = current(&server.state, identity)?;
+    if named && prior_character(Some(&initial), &current).is_none() {
+        return Err(conflict(
+            identity.pid,
+            "travel_state_changed",
+            "Character changed before route submission",
+        ));
+    }
     let request = super::WalkOptions::Route(movement::WalkRouteOptions { route });
     movement::start_walk_for(&server.state, identity, &current, request).await
 }

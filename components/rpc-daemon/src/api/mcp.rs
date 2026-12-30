@@ -54,7 +54,7 @@ use tokio::sync::Semaphore;
 use travel::{
     DeleteMapExit, MapQuery, RecordMapExit, TravelTarget, WalkRoute, follow, patrol,
     progress::{self, GetTravelStatus},
-    terrain,
+    routes, terrain,
     waypoint::{self, GetWaypoints, NamedWaypoint},
 };
 use wait::WaitFor;
@@ -1044,6 +1044,34 @@ impl Server {
     #[tool(annotations(read_only_hint = true))]
     async fn plan_walk_to_object(&self, Parameters(q): Parameters<follow::Approach>) -> ToolResult {
         result(follow::plan(self, q).await)
+    }
+
+    /// Start recording observed walking, or stop by recording_id. Interrupted paths cannot be saved.
+    #[tool(annotations(read_only_hint = false, idempotent_hint = false))]
+    async fn record_route(&self, Parameters(q): Parameters<routes::Record>) -> ToolResult {
+        result(routes::record(self, q).await)
+    }
+
+    /// Save a completed recording or exact map_id and tiles under a new local name.
+    #[tool(annotations(read_only_hint = false, idempotent_hint = true))]
+    async fn save_route(&self, Parameters(q): Parameters<routes::Save>) -> ToolResult {
+        result(routes::save(self, q).await)
+    }
+
+    /// List saved route summaries or inspect the tiles of one exact name.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_routes(&self, Parameters(q): Parameters<routes::Query>) -> ToolResult {
+        result(routes::list(self, q).await)
+    }
+
+    /// Delete a local route by exact name. Running patrols retain their copy.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false
+    ))]
+    async fn delete_route(&self, Parameters(q): Parameters<routes::Delete>) -> ToolResult {
+        result(routes::delete(self, q).await)
     }
 
     /// Preview one patrol cycle through tiles or saved waypoints without moving.
